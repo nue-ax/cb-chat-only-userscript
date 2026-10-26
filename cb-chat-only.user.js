@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CB Chat Only
 // @namespace    cb-chat-only
-// @version      1.21.1
+// @version      1.21.2
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.21.1';
+  const VERSION = '1.21.2';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -515,9 +515,18 @@
   html.cbc-app #mobile-room-root #chatContents { display:flex !important; flex-direction:column !important; }
   html.cbc-app #mobile-room-root #chatContents > .mobile-msg-list-wrapper { flex:1 1 auto !important; height:auto !important; min-height:0 !important; }
   html.cbc-app #mobile-room-root #chatContents > .inputDiv { flex:none !important; position:relative !important; top:auto !important; bottom:auto !important; }
-  /* Video hidden: no empty video box. It stays in the page (height 0) so Listen can still play the sound. */
-  html.cbc-app.cbc-privacy #mobile-room-root > #basePlayer { height:0 !important; min-height:0 !important; overflow:hidden !important; visibility:hidden !important; }
-  html.cbc-app.cbc-privacy #mobile-room-root > #portrait-contents { top:0 !important; }
+  /* Video hidden: no empty video box. The chat moves up over the player, which keeps its size
+     (if it were shrunk, the site would resize its player to nothing and Show video would stay blank).
+     It stays in the page so Listen can still play the sound. */
+  html.cbc-app.cbc-privacy #mobile-room-root > #basePlayer { visibility:hidden !important; }
+  html.cbc-app.cbc-privacy #mobile-room-root > #portrait-contents { top:0 !important; z-index:2 !important; background:var(--cbc-bg) !important; }
+  /* Video shown: give it a fixed space at the top whatever sizes the site has set, chat below. */
+  html.cbc-app.cbc-watch #mobile-room-root > #basePlayer { visibility:visible !important; height:var(--cbc-vh) !important; min-height:120px !important; top:0 !important; }
+  html.cbc-app.cbc-watch #mobile-room-root > #basePlayer [data-testid="video-container"],
+  html.cbc-app.cbc-watch #mobile-room-root > #basePlayer .video-js,
+  html.cbc-app.cbc-watch #mobile-room-root > #basePlayer video { height:100% !important; width:100% !important; visibility:visible !important; }
+  html.cbc-app.cbc-watch #mobile-room-root > #portrait-contents { top:max(var(--cbc-vh), 120px) !important; }
+  html.cbc-app.cbc-watch #mobile-room-root #mobileVideoControls { height:max(var(--cbc-vh), 120px) !important; }
   html.cbc-app.cbc-privacy #mobile-room-root #mobileVideoControls { display:none !important; }
   /* Phone message bar: one rounded box with a round send button, then a small Tip button */
   html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv { display:flex !important; align-items:center !important; gap:8px !important; width:auto !important; margin:0 !important;
@@ -589,6 +598,7 @@
   #cbc-viewers .cbc-vreal { color:var(--cbc-dim); font-size:12px; }
   #cbc-viewers .cbc-vg { color:var(--cbc-dim); font-size:15px; width:18px; text-align:center; }
   #cbc-viewers-btn { padding:7px 9px; font-size:16px; line-height:1; }
+  #cbc-sound-btn { white-space:nowrap; }
   html:not(.cbc-app) #cbc-viewers-btn, html:not(.cbc-app) #cbc-video-btn, html:not(.cbc-app) #cbc-listen-btn, html:not(.cbc-needsound) #cbc-sound-btn, html.cbc-home #cbc-back, html:not(.cbc-home) #cbc-refresh { display:none; }
   html:not(.cbc-dm-user) #cbc-watch-btn { display:none; }
   #cbc-bar .cbc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:none; border:0; color:inherit; font:inherit; text-align:left; padding:0; }
@@ -1108,7 +1118,7 @@
         titleTapTimer = setTimeout(() => { if (!root.classList.contains('cbc-decoyed')) openSettings('profile', r); }, settings.quickHide ? 360 : 0);
       } }),
       el('button', { class: 'cbc-btn', id: 'cbc-refresh', title: 'Refresh', onclick: () => (settings.homeTab === 'dms' ? loadDms(true) : loadFollowing(true)) }, '⟳'),
-      el('button', { class: 'cbc-btn', id: 'cbc-sound-btn', title: 'Turn sound on', onclick: () => startListening(true) }, '🔊 Tap for sound'),
+      el('button', { class: 'cbc-btn', id: 'cbc-sound-btn', title: 'Turn sound on', onclick: () => startListening(true) }, '🔊 Sound'),
       el('button', { class: 'cbc-btn', id: 'cbc-viewers-btn', title: 'Viewers', onclick: () => { const r = roomName(); if (r) openSettings('viewers', r); } }, '👥'),
       el('button', { class: 'cbc-btn', id: 'cbc-listen-btn', title: 'Listen (audio only)', onclick: toggleListen }, '🎧'),
       el('button', { class: 'cbc-btn', id: 'cbc-video-btn', onclick: toggleRoomVideo }),

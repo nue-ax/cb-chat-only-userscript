@@ -23,8 +23,11 @@ A userscript that turns Chaturbate into a chat-only app:
 - **No site flash on refresh**: while a page loads you see a dark skeleton of the app, never Chaturbate's own page or grey loading skeleton. If something goes wrong, the page uncovers itself after a few seconds, so you never get stuck on a blank screen.
 - **Fast lists**: Following and DMs are saved on your device, so they appear instantly and update quietly in the background. **⟳** spins while it reloads. Lists refresh by themselves only for the tab you're looking at (Following at most once a minute, DMs every 30 seconds).
 
+**New in 1.21.2**
+- **Show video fixed on phones:** hiding the video shrank the site's video box to nothing, and the site's player then resized itself to nothing too, so Show video changed the button but no video appeared. Now the chat simply covers the player while it's hidden, and when you show it the video gets its own space at the top.
+
 **New in 1.21**
-- **Show video works again:** keeping the room silent paused the site's player, and the site then treated it as stopped, so Show video uncovered a dark, blurred box. Now the app starts the video when you choose it. If the site's player won't restart, the room quickly reloads once with video on, and the site starts it normally. Listen works the same way. If the browser blocks sound, the video plays silently and **🔊 Tap for sound** appears.
+- **Show video works again:** keeping the room silent paused the site's player, and the site then treated it as stopped, so Show video uncovered a dark, blurred box. Now the app starts the video when you choose it. If the site's player won't restart, the room quickly reloads once with video on, and the site starts it normally. Listen works the same way. If the browser blocks sound, the video plays silently and **🔊 Sound** appears in the top bar.
 
 **New in 1.20**
 - **Sound always starts off too:** rooms open silent. That covers the video's sound, plus the site's other sounds (tip sounds and alerts played without a visible player, and Web Audio). Sound comes on only when you tap **Video** or **🎧 Listen** in that room.
@@ -64,7 +67,7 @@ A userscript that turns Chaturbate into a chat-only app:
 - **🎧 Listen (audio only):** the room's sound plays and the video stays hidden.
   - **Where:** tap someone in Following → 🎧 Listen, use the 🎧 button in a room's top bar, or ☰ → Listen to their room from a conversation.
   - **Same rules as Watch:** for that room only, so leaving stops the sound. Switching to Show video turns Listen off.
-  - **If the browser blocks sound:** tap **🔊 Tap for sound**.
+  - **If the browser blocks sound:** tap **🔊 Sound** in the top bar.
   - **Lock screen:** shows only "Chat".
   - **Data:** the video still downloads in the background (Chaturbate only offers a combined stream), so it uses about the same data as Watch.
 - On narrow phones the room's top bar uses shorter buttons (‹ and Video), so the name fits.
