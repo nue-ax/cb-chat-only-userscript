@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CB Chat Only
 // @namespace    cb-chat-only
-// @version      1.20.0
+// @version      1.21.0
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.20.0';
+  const VERSION = '1.21.0';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -61,7 +61,15 @@
   // Video shown for one room only, while you're on that page. Never remembered: every room
   // (and every reload) opens with the video off; the Video button in the room shows it.
   let watching = '';
-  try { sessionStorage.removeItem('cbc:watch'); } catch (e) { /* ignore */ }
+  // One page load only: set when Show video had to reload the room to get the site's player going.
+  let triedReload = '';
+  try {
+    sessionStorage.removeItem('cbc:watch');
+    watching = sessionStorage.getItem('cbc:watchOnce') || '';
+    triedReload = sessionStorage.getItem('cbc:triedReload') || '';
+    sessionStorage.removeItem('cbc:watchOnce');
+    sessionStorage.removeItem('cbc:triedReload');
+  } catch (e) { /* ignore */ }
   const setWatching = (name) => { watching = name || ''; };
   // Audio only ("Listen"): the room's sound plays, the video stays hidden. One room at a time, like Watch.
   // Only carried to the next page when you tap Listen on someone (carry); never remembered after that,
@@ -75,7 +83,12 @@
 
   const root = document.documentElement;
   // Silent until you choose Video or Listen in a room (applyMode keeps this class up to date).
-  root.classList.add('cbc-mute');
+  // Not when this page was opened to watch or listen, so the site's player starts normally.
+  {
+    let videoEverywhere = false;
+    try { videoEverywhere = (JSON.parse(localStorage.getItem('cbc:settings') || '{}') || {}).privacy === false; } catch (e) { /* first run */ }
+    if (!watching && !listening && !videoEverywhere) root.classList.add('cbc-mute');
+  }
   // Sounds the site plays without a visible player (tip sounds, alerts, Web Audio) can't be reached
   // from here, so a tiny helper runs inside the page: while <html> has the class "cbc-mute",
   // anything that starts playing starts muted and Web Audio stays paused.
@@ -1225,7 +1238,7 @@
     try {
       v.muted = false; v.volume = 1;
       const p = v.play();
-      if (p && p.catch) p.then(() => root.classList.remove('cbc-needsound')).catch(() => { if (audioOn()) root.classList.add('cbc-needsound'); });
+      if (p && p.catch) p.then(() => root.classList.remove('cbc-needsound')).catch(() => { if (audioOn() || videoOn()) root.classList.add('cbc-needsound'); });
       if (fromTap) root.classList.remove('cbc-needsound');
     } catch (e) { root.classList.add('cbc-needsound'); }
     // Lock screen / notification shows only "Chat", not the site.
@@ -1245,6 +1258,7 @@
     setListening(room);
     applyMode();
     startListening(true);
+    makeSurePlaying('listen');
     toast('Listening: sound on, video hidden. Tap 🎧 to stop.');
   }
 
@@ -1253,11 +1267,32 @@
     if (videoOn()) {
       if (!settings.privacy) updateSettings({ privacy: true });
       setWatching('');
+      root.classList.remove('cbc-needsound');
       applyMode();
       return;
     }
     confirmDialog('Show video?', 'Video, sound and pictures will be visible in this room until you leave it. Make sure nobody around can see it.', 'Show video',
-      () => { setListening(''); setWatching(room); applyMode(); });
+      () => { setListening(''); setWatching(room); applyMode(); makeSurePlaying('watch'); });
+  }
+
+  // While video is hidden the room's player is paused, and the site then treats it as stopped:
+  // starting it again from here doesn't always work. So if it's still not playing shortly after
+  // you chose Video or Listen, the room reloads once with that already on, and the site starts its
+  // own player as usual. (Only once: if that doesn't help either, the player's own play button is left to you.)
+  function makeSurePlaying(kind) {
+    const room = roomName();
+    setTimeout(() => {
+      if (roomName() !== room || !(kind === 'watch' ? videoOn() : audioOn())) return;
+      const v = roomVideoEl();
+      if (!v || !v.paused) return;
+      if (triedReload === room) { toast(kind === 'watch' ? 'If the video doesn\'t start, tap it.' : 'If there\'s no sound, tap 🔊.'); return; }
+      try {
+        sessionStorage.setItem('cbc:triedReload', room);
+        if (kind === 'watch') sessionStorage.setItem('cbc:watchOnce', room); else sessionStorage.setItem('cbc:listen', room);
+      } catch (e) { return; }
+      root.classList.add('cbc-cloak');
+      location.reload();
+    }, 1500);
   }
 
   // Pins the room's video box on top of the chat while video is on.
@@ -1278,7 +1313,8 @@
     // player alone so muting or volume you set in it sticks.
     const v = box && (box.matches('video') ? box : box.querySelector('video'));
     if (started && v) {
-      try { v.muted = false; v.volume = 1; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); } catch (e) { /* ignore */ }
+      // Browsers only allow sound after a tap: if it's refused, play without sound and offer "Tap for sound".
+      try { v.muted = false; v.volume = 1; v.play().then(() => root.classList.remove('cbc-needsound')).catch(() => { v.muted = true; v.play().catch(() => {}); root.classList.add('cbc-needsound'); }); } catch (e) { /* ignore */ }
     }
   }
 
