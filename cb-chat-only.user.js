@@ -1,0 +1,3606 @@
+// ==UserScript==
+// @name         CB Chat Only
+// @namespace    cb-chat-only
+// @version      1.18.0
+// @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
+// @match        https://chaturbate.com/*
+// @match        https://*.chaturbate.com/*
+// @run-at       document-start
+// @noframes
+// @connect      chaturbate.com
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM_xmlhttpRequest
+// @grant        GM.xmlHttpRequest
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const VERSION = '1.18.0';
+
+  // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
+  const store = {
+    async get(key, fallback) {
+      try {
+        if (typeof GM !== 'undefined' && GM.getValue) {
+          const v = await GM.getValue(key);
+          if (v !== undefined) return JSON.parse(v);
+        } else if (typeof GM_getValue === 'function') {
+          const v = GM_getValue(key);
+          if (v !== undefined) return JSON.parse(v);
+        }
+      } catch (e) { /* fall through to localStorage */ }
+      try {
+        const v = localStorage.getItem('cbc:' + key);
+        if (v != null) return JSON.parse(v);
+      } catch (e) { /* ignore */ }
+      return fallback;
+    },
+    async set(key, value) {
+      const s = JSON.stringify(value);
+      try {
+        if (typeof GM !== 'undefined' && GM.setValue) await GM.setValue(key, s);
+        else if (typeof GM_setValue === 'function') GM_setValue(key, s);
+      } catch (e) { /* ignore */ }
+      try { localStorage.setItem('cbc:' + key, s); } catch (e) { /* ignore */ }
+    },
+  };
+
+  const DEFAULTS = {
+    privacy: true, appMode: true, followingHome: true, showEmotes: false, safeTitle: true,
+    followSort: 'name', showOffline: true, chatFont: 15, msgMode: true, homeTab: 'following', notifyOn: false, notifyDms: false, dmStyle: true, roomStyle: true, hideChatImages: true, hideNotices: false, theme: 'midnight', hideTips: false, customDm: true,
+    quickHide: true, shakeHide: false, hidePreviews: false, pinHash: '', lockAfter: 5,
+    quickReplies: ['Hey! How are you?', 'Brb 🙂', 'Talk later 👋'], translateTo: '',
+    quietOn: false, quietFrom: '23:00', quietTo: '08:00', roomFilter: false, recentEmoji: [], discreetLogin: true, hideOnLeave: true, plainNotify: false,
+  };
+  let settings = { ...DEFAULTS };
+  let nicks = {}; // lowercase username -> nickname
+  // Video shown for one room only, until you leave it (kept for this browser tab).
+  let watching = '';
+  try { watching = sessionStorage.getItem('cbc:watch') || ''; } catch (e) { /* ignore */ }
+  const setWatching = (name) => { watching = name || ''; try { sessionStorage.setItem('cbc:watch', watching); } catch (e) { /* ignore */ } };
+  // Audio only ("Listen"): the room's sound plays, the video stays hidden. One room at a time, like Watch.
+  let listening = '';
+  try { listening = sessionStorage.getItem('cbc:listen') || ''; } catch (e) { /* ignore */ }
+  const setListening = (name) => { listening = name || ''; try { sessionStorage.setItem('cbc:listen', listening); } catch (e) { /* ignore */ } };
+
+  const root = document.documentElement;
+  const timing = { start: Math.round(performance.now()) }; // for the troubleshooting snapshot
+  let viewportMeta = null; // phone-width tag we added or changed (see setPhoneViewport)
+  let viewportOriginal; // undefined = untouched, null = there was no tag, string = original content
+  // Hide video/pictures immediately, before settings load, so nothing flashes on screen.
+  root.classList.add('cbc-privacy');
+  // Payment, account and login pages may use embedded frames for their forms; never hide those.
+  if (/^\/(tipping|accounts|auth|supporter|billing|security)\//.test(location.pathname)) root.classList.add('cbc-forms');
+  // On pages we take over (home, rooms, messages), hide the whole site — including its grey
+  // loading skeleton — from the very first moment, and show our own skeleton until we're ready.
+  (function cloakEarly() {
+    let quick = {};
+    try { quick = JSON.parse(localStorage.getItem('cbc:settings') || '{}') || {}; } catch (e) { /* first run */ }
+    const p = location.pathname;
+    const dm = /[?&]messaging(=|&|$)/.test(location.search); // phones open DMs as ?messaging= on any page
+    const home = quick.followingHome !== false && !dm && /^\/(followed-cams\/(offline\/)?)?$/.test(p);
+    const msgs = quick.msgMode !== false && (dm || /^\/messages(\/[a-z0-9_]+)?\/?$/i.test(p));
+    const room = quick.appMode !== false && /^\/(b\/)?[a-z0-9_]+\/?$/i.test(p) && !/^\/(tags|discover|merch|supporter|affiliates|contest|jobs|security|terms|privacy|billing|accounts|auth|p|apps|v2apps|emoticons|support|feedback|sitemap|tipping|photo_videos|my_collection|statsapi|settings|messages)\/?$/i.test(p);
+    const prefersLight = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches;
+    const earlyTheme = quick.theme === 'auto' ? (prefersLight ? 'light' : 'midnight') : quick.theme;
+    root.classList.add('cbc-theme-' + (/^(midnight|ocean|graphite|light)$/.test(earlyTheme) ? earlyTheme : 'midnight'));
+    if (quick.hideTips === true) root.classList.add('cbc-notips');
+    if (quick.pinHash) {
+      let last = 0;
+      try { last = Number(localStorage.getItem('cbc:lastActive')) || 0; } catch (e) { /* ignore */ }
+      const after = Number(quick.lockAfter ?? 5);
+      if (after === 0 || Date.now() - last > after * 60000) root.classList.add('cbc-locked');
+    }
+    if (quick.dmStyle !== false) root.classList.add('cbc-dmstyle');
+    if (quick.roomStyle !== false) root.classList.add('cbc-roomstyle');
+    if (quick.hideChatImages !== false) root.classList.add('cbc-nochatimg');
+    if (quick.hideNotices === true) root.classList.add('cbc-nonotices');
+    // The login page: our own plain sign-in card instead of the site's page (see setupLogin).
+    // Password reset, signed-out and other /auth/ pages get the same plain card.
+    const loginPage = quick.discreetLogin !== false && /^\/auth\//.test(p);
+    if (loginPage) {
+      root.classList.add('cbc-login');
+      // If the card can't be built (the site changed), show the site's page rather than nothing.
+      setTimeout(() => { if (!document.getElementById('cbc-login')) root.classList.remove('cbc-login'); }, 8000);
+    }
+    // My Collection lists: our own plain list (see setupCollection).
+    const coll = quick.discreetLogin !== false && /^\/my_collection\/(photo_videos|private_shows)\/?$/.test(p) && !/[?&]cbc=site/.test(location.search);
+    if (coll) {
+      root.classList.add('cbc-coll');
+      setTimeout(() => { if (!document.getElementById('cbc-coll')) root.classList.remove('cbc-coll'); }, 8000);
+    }
+    // Every page starts behind our loading screen. Pages we don't redesign (tipping, billing…)
+    // are uncovered as soon as they've finished loading, so the site's grey skeleton never shows.
+    {
+      root.classList.add('cbc-cloak');
+      if (msgs) root.classList.add('cbc-cloak-dm');
+      if (!(home || msgs || room || loginPage || coll)) {
+        const reveal = () => setTimeout(() => { if (!document.getElementById('cbc-login')) uncloak(); }, 250);
+        if (document.readyState === 'complete') reveal(); else window.addEventListener('load', reveal, { once: true });
+        setTimeout(() => { if (!document.getElementById('cbc-login')) uncloak(); }, 4000);
+      }
+      // Use the phone's width for our skeleton too, as soon as the page's <head> exists.
+      const tryViewport = () => { setPhoneViewport(true); if (viewportOriginal === undefined && !document.querySelector('meta[name="viewport"][content*="device-width"]') && document.readyState === 'loading') requestAnimationFrame(tryViewport); };
+      if (home || msgs || room || loginPage) tryViewport();
+      setTimeout(uncloak, 8000); // never leave you stuck on a blank screen
+    }
+  })();
+  function uncloak() { root.classList.remove('cbc-cloak', 'cbc-cloak-dm'); }
+
+  // Phones: some Chaturbate pages have no "viewport" tag, so the phone lays them out 980px wide
+  // and shrinks everything. While our view is on we make sure the page uses the phone's width,
+  // and we put the original back when you switch to the normal site.
+  function setPhoneViewport(on) {
+    const head = document.head || document.querySelector('head');
+    if (on) {
+      if (viewportOriginal !== undefined) return;
+      const existing = document.querySelector('meta[name="viewport"]');
+      if (existing && /width\s*=\s*device-width/i.test(existing.content)) return; // already fine
+      if (!head) return; // tried again once the page's head exists
+      viewportMeta = existing || Object.assign(document.createElement('meta'), { name: 'viewport' });
+      viewportOriginal = existing ? existing.content : null;
+      viewportMeta.content = 'width=device-width, initial-scale=1';
+      if (!existing) head.append(viewportMeta);
+    } else if (viewportOriginal !== undefined) {
+      if (viewportOriginal === null) viewportMeta.remove(); else viewportMeta.content = viewportOriginal;
+      viewportOriginal = undefined;
+      viewportMeta = null;
+    }
+  }
+
+  // ---------- styles ----------
+  const CSS = `
+  /* Themes. Midnight is the default; none of them use Chaturbate's orange. */
+  :root { --cbc-bg:#0f1020; --cbc-bg2:#181a2e; --cbc-bg3:#24263d; --cbc-line:#2c2f4a; --cbc-fg:#eceefe; --cbc-dim:#9a9cc0; --cbc-acc:#7c5cff; --cbc-acc2:#b45cff;
+    --cbc-input:#0a0b18; --cbc-border:#34375a; --cbc-me:linear-gradient(135deg, var(--cbc-acc), var(--cbc-acc2)); color-scheme:dark;
+    --cbc-ok:#2ecc71; --cbc-bad:#ff6b6b; --cbc-bar:52px; --cbc-chat-font:15px; --cbc-vh:min(42vh, 56.25vw); --cbc-tabs:50px; }
+  html.cbc-theme-ocean { --cbc-bg:#0b1418; --cbc-bg2:#11202a; --cbc-bg3:#1a2e3a; --cbc-line:#22394a; --cbc-fg:#e6f2f7; --cbc-dim:#8fb0bf; --cbc-acc:#14a8c9; --cbc-acc2:#3a7bff;
+    --cbc-input:#081014; --cbc-border:#2a4556; }
+  html.cbc-theme-graphite { --cbc-bg:#111113; --cbc-bg2:#1c1c1e; --cbc-bg3:#2c2c2e; --cbc-line:#333336; --cbc-fg:#f2f2f7; --cbc-dim:#98989f; --cbc-acc:#0a84ff; --cbc-acc2:#0a84ff;
+    --cbc-input:#000; --cbc-border:#3a3a3c; }
+  html.cbc-theme-light { --cbc-bg:#f5f6fb; --cbc-bg2:#ffffff; --cbc-bg3:#eceef6; --cbc-line:#e1e4ef; --cbc-fg:#15172a; --cbc-dim:#666a82; --cbc-acc:#5b5bf0; --cbc-acc2:#8a5cf6;
+    --cbc-input:#ffffff; --cbc-border:#d5d9e6; color-scheme:light; }
+
+  /* Our skeleton while the page loads; the site (and its own skeleton) stays hidden */
+  html.cbc-cloak { background-color:var(--cbc-bg) !important;
+    background-image:linear-gradient(var(--cbc-bg2),var(--cbc-bg2)), linear-gradient(var(--cbc-bg2),var(--cbc-bg2)),
+      repeating-linear-gradient(var(--cbc-bg) 0 14px, var(--cbc-bg2) 14px 54px, var(--cbc-bg) 54px 68px) !important;
+    background-size:100% 52px, 100% 50px, calc(100% - 32px) calc(100% - 130px) !important;
+    background-position:0 0, 0 53px, 16px 120px !important; background-repeat:no-repeat !important; }
+  html.cbc-cloak body { visibility:hidden !important; background:transparent !important; }
+  html.cbc-cloak #cbc-bar, html.cbc-cloak #cbc-home, html.cbc-cloak #cbc-tabs, html.cbc-cloak #cbc-settings, html.cbc-cloak #cbc-dialog-wrap, html.cbc-cloak #cbc-toast { visibility:visible !important; }
+
+  html.cbc-cloak::after { content:"Loading…"; position:fixed; left:0; right:0; top:46%; text-align:center; color:var(--cbc-dim); font:15px system-ui,-apple-system,sans-serif; z-index:2147483647; }
+  html.cbc-cloak.cbc-cloak-dm::after { content:"Loading messages…"; }
+
+  /* Login page: everything of the site's is hidden; only our card (holding the site's real form)
+     and the robot check, when it pops up, are shown. */
+  html.cbc-login, html.cbc-login body, html.cbc-coll, html.cbc-coll body { background:var(--cbc-bg) !important; overflow:hidden !important; }
+  html.cbc-login body > :not([id^="cbc-"]), html.cbc-coll body > :not([id^="cbc-"]) { visibility:hidden; }
+  html.cbc-login body > :not([id^="cbc-"]):not(:has(iframe[src*="recaptcha"])), html.cbc-coll body > :not([id^="cbc-"]):not(:has(iframe[src*="recaptcha"])) { display:none !important; }
+  html.cbc-login #cbc-fab, html.cbc-coll #cbc-fab { display:none !important; }
+
+  /* My Collection: a plain list, no pictures; titles only when you ask */
+  #cbc-coll { position:fixed; inset:0; z-index:1000000; overflow:auto; background:var(--cbc-bg); color:var(--cbc-fg); font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  #cbc-coll .cbc-cwrap { max-width:640px; margin:0 auto; padding:0 0 calc(24px + env(safe-area-inset-bottom)); }
+  #cbc-coll .cbc-chead { position:sticky; top:0; display:flex; align-items:center; gap:8px; height:52px; padding:0 10px; background:var(--cbc-bg2); border-bottom:1px solid var(--cbc-line); z-index:1; }
+  #cbc-coll .cbc-chead h1 { flex:1; margin:0; font:600 17px system-ui,sans-serif; color:var(--cbc-fg) !important; background:none !important; text-transform:none !important; }
+  #cbc-coll .cbc-chead button { background:none; border:0; color:var(--cbc-acc); font:500 15px system-ui,sans-serif; padding:8px; cursor:pointer; }
+  #cbc-coll .cbc-ctabs { display:flex; gap:6px; padding:12px 14px 6px; }
+  #cbc-coll .cbc-ctabs a { flex:1; text-align:center; padding:9px 6px; border-radius:10px; background:var(--cbc-bg3); color:var(--cbc-fg); text-decoration:none; font-size:14px; }
+  #cbc-coll .cbc-ctabs a.cbc-on { background:var(--cbc-acc); color:#fff; }
+  #cbc-coll form { display:flex; gap:8px; padding:8px 14px; }
+  #cbc-coll form input { flex:1; min-width:0; padding:10px 12px; border-radius:10px; border:1px solid var(--cbc-border); background:var(--cbc-input); color:var(--cbc-fg); font-size:16px; }
+  #cbc-coll .cbc-crow { display:flex; align-items:center; gap:12px; width:100%; padding:12px 16px; background:none; border:0; border-bottom:1px solid var(--cbc-line); color:var(--cbc-fg); text-align:left; cursor:pointer; font:inherit; }
+  #cbc-coll .cbc-cicon { width:40px; height:40px; flex:none; border-radius:12px; background:var(--cbc-bg3); display:flex; align-items:center; justify-content:center; font-size:19px; }
+  #cbc-coll .cbc-cname { font-weight:600; }
+  #cbc-coll .cbc-csub, #cbc-coll .cbc-ctitle { color:var(--cbc-dim); font-size:13px; }
+  #cbc-coll .cbc-ctitle { color:var(--cbc-fg); margin-top:2px; }
+  #cbc-coll .cbc-cnote { padding:14px 16px; color:var(--cbc-dim); font-size:13px; text-align:center; }
+  #cbc-coll .cbc-cnote a, #cbc-coll .cbc-cnote button { color:var(--cbc-acc); background:none; border:0; font:inherit; cursor:pointer; text-decoration:none; padding:0; }
+  #cbc-login .cbc-lbtn { display:block; margin-top:18px; padding:14px; border-radius:12px; background:var(--cbc-me); color:#fff; text-align:center; text-decoration:none; font-weight:600; }
+  #cbc-login ul.errorlist { list-style:none !important; margin:6px 0 0 !important; padding:0 !important; color:var(--cbc-bad) !important; font-size:13px !important; }
+  #cbc-login .cbc-lsub + .cbc-lsub { margin-top:-10px; }
+
+  /* Leaving the app (app switcher, another tab): the preview shows nothing */
+  html.cbc-away { background:var(--cbc-bg) !important; }
+  html.cbc-away body, html.cbc-away body * { visibility:hidden !important; }
+  /* The site's 18+ question is asked in our own dialog instead */
+  .cbc-gate { visibility:hidden !important; }
+  #cbc-home .cbc-draft { color:var(--cbc-acc); font-weight:600; }
+  #cbc-home .cbc-deep-status { padding:10px 16px; color:var(--cbc-dim); font-size:13px; }
+  #cbc-login { position:fixed; inset:0; z-index:1000000; overflow:auto; display:flex; align-items:center; justify-content:center; box-sizing:border-box;
+    padding:24px 16px calc(24px + env(safe-area-inset-bottom)); background:var(--cbc-bg); color:var(--cbc-fg); font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  #cbc-login .cbc-lcard { width:100%; max-width:380px; margin:auto; background:var(--cbc-bg2); border:1px solid var(--cbc-line); border-radius:20px; padding:26px 22px 20px; box-sizing:border-box; }
+  #cbc-login .cbc-llogo { width:52px; height:52px; border-radius:16px; margin:0 auto 12px; background:var(--cbc-me); display:flex; align-items:center; justify-content:center; color:#fff; font-size:26px; }
+  #cbc-login h1 { margin:0; text-align:center; font:600 22px system-ui,-apple-system,sans-serif; color:var(--cbc-fg) !important; background:none !important; text-transform:none !important; }
+  #cbc-login .cbc-lsub { margin:4px 0 18px; text-align:center; color:var(--cbc-dim); font-size:14px; }
+  #cbc-login .cbc-laccts { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin:0 0 16px; }
+  #cbc-login .cbc-laccts button { display:flex; align-items:center; gap:6px; background:var(--cbc-bg3); color:var(--cbc-fg); border:0; border-radius:999px; padding:7px 12px; font:500 13px system-ui,sans-serif; cursor:pointer; }
+  #cbc-login .cbc-laccts .cbc-acct-dot { width:9px; height:9px; border-radius:50%; flex:none; }
+  #cbc-login form, #cbc-login form * { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif !important; box-sizing:border-box; }
+  #cbc-login form { width:100% !important; margin:0 !important; padding:0 !important; background:none !important; float:none !important; }
+  #cbc-login form fieldset, #cbc-login form table, #cbc-login form tbody, #cbc-login form tr, #cbc-login form th, #cbc-login form td,
+  #cbc-login form .standardform, #cbc-login form .field-wrapper, #cbc-login form .button-wrapper { display:block !important; width:100% !important;
+    margin:0 !important; padding:0 !important; border:0 !important; background:none !important; float:none !important; height:auto !important; text-align:left !important; }
+  #cbc-login form [style*="display: none"], #cbc-login form [style*="display:none"] { display:none !important; }
+  #cbc-login form label::before, #cbc-login form label::after, #cbc-login form th::before, #cbc-login form th::after { content:none !important; display:none !important; }
+  #cbc-login form label { display:block !important; margin:12px 0 6px !important; color:var(--cbc-dim) !important; font-size:13px !important; font-weight:500 !important; text-align:left !important; }
+  #cbc-login form input[type="text"], #cbc-login form input[type="password"], #cbc-login form input[type="email"] { display:block !important; width:100% !important; height:auto !important;
+    margin:0 !important; padding:13px 14px !important; background:var(--cbc-input) !important; color:var(--cbc-fg) !important; border:1px solid var(--cbc-border) !important;
+    border-radius:12px !important; font-size:16px !important; outline:none !important; box-shadow:none !important; }
+  #cbc-login form input:focus { border-color:var(--cbc-acc) !important; }
+  #cbc-login form .cbc-lremember { display:flex !important; align-items:center; gap:10px; margin-top:16px !important; }
+  #cbc-login form .cbc-lremember > *, #cbc-login form .cbc-lremember > div { width:auto !important; display:block !important; }
+  #cbc-login form .cbc-lremember > th { order:2; }
+  #cbc-login form .cbc-lremember label { margin:0 !important; color:var(--cbc-fg) !important; font-size:14px !important; }
+  #cbc-login form input[type="checkbox"] { display:block !important; width:20px !important; height:20px !important; margin:0 !important; accent-color:var(--cbc-acc); }
+  #cbc-login form [type="submit"], #cbc-login form button.login-button { display:block !important; width:100% !important; margin:20px 0 0 !important; padding:14px !important; border:0 !important;
+    border-radius:12px !important; background:var(--cbc-me) !important; color:#fff !important; font:600 16px system-ui,sans-serif !important; text-transform:none !important; letter-spacing:0 !important; cursor:pointer; height:auto !important; text-shadow:none !important; box-shadow:none !important; }
+  #cbc-login form .formvalidate_spinner, #cbc-login form #username_assist_row, #cbc-login form img, #cbc-login form a,
+  #cbc-login form .mobile, #cbc-login form .or_separator, #cbc-login form [class*="sso"], #cbc-login form .g-recaptcha, #cbc-login form div[style*="337px"] { display:none !important; }
+  #cbc-login #error_notice { margin:0 0 6px !important; padding:10px 12px !important; border-radius:12px !important; background:rgba(255,107,107,.12) !important; color:var(--cbc-bad) !important; border:0 !important; font-size:14px !important; }
+  #cbc-login #error_notice.formvalidate_hidden { display:none !important; }
+  #cbc-login #error_notice p { display:none !important; }
+  #cbc-login #error_notice ul { margin:0 !important; padding:0 !important; list-style:none !important; }
+  #cbc-login .error_msg, #cbc-login .error-msg { color:var(--cbc-bad) !important; font-size:13px !important; padding:4px 0 0 !important; background:none !important; }
+  #cbc-login .cbc-lerr { margin:0 0 10px; padding:10px 12px; border-radius:12px; background:rgba(255,107,107,.12); color:var(--cbc-bad); font-size:14px; }
+  #cbc-login .cbc-llinks { display:flex; justify-content:center; margin-top:16px; }
+  #cbc-login .cbc-llinks a { color:var(--cbc-acc); text-decoration:none; font-size:14px; }
+  #cbc-login .cbc-lnote { margin:14px 0 0; text-align:center; color:var(--cbc-dim); font-size:12px; }
+
+  /* Our DM design (Messages page, phone DMs and the private-message tab in rooms). The site's chat
+     still does all the work; this only changes how it looks. Uses the site's stable data-testid labels. */
+  html.cbc-dmstyle #messaging-container, html.cbc-dmstyle #messaging-container * { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif !important; }
+  html.cbc-dmstyle #messaging-container, html.cbc-dmstyle #messaging-container [data-testid^="message-list-id"],
+  html.cbc-dmstyle #messaging-container [data-testid="inbox"] { background:var(--cbc-bg) !important; color:var(--cbc-fg) !important; }
+  html.cbc-dmstyle #messaging-container [data-testid^="message-list-id"] > div > div:first-child { background:var(--cbc-bg2) !important; border-bottom:1px solid var(--cbc-line) !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="username"] { color:var(--cbc-fg) !important; font-weight:600 !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="letter-avatar"] { background:var(--cbc-acc) !important; color:#fff !important; border-radius:50% !important; font-weight:700 !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="follow-button"] { background:var(--cbc-acc) !important; color:#fff !important; border:0 !important; border-radius:999px !important; }
+  html.cbc-dmstyle #messaging-container .msg-icon-button, html.cbc-dmstyle #messaging-container [data-testid="close-button"] { color:var(--cbc-fg) !important; }
+  /* The site draws its own bubble around each message; remove it so only ours shows (same overall size) */
+  html.cbc-dmstyle #messaging-container [data-testid="sent-message"], html.cbc-dmstyle #messaging-container [data-testid="received-message"],
+  html.cbc-dmstyle #messaging-container [data-testid="sent-message"] > div, html.cbc-dmstyle #messaging-container [data-testid="received-message"] > div {
+    background:transparent !important; box-shadow:none !important; border:0 !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="sent-message"], html.cbc-dmstyle #messaging-container [data-testid="received-message"] { padding-top:3px !important; padding-bottom:3px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="message-contents"] { font-size:var(--cbc-chat-font) !important; line-height:1.4 !important; padding:8px 12px !important; box-shadow:none !important; border:0 !important; word-break:break-word !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="sent-message"] [data-testid="message-contents"] { background:var(--cbc-me) !important; color:#fff !important; border-radius:18px 18px 4px 18px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="received-message"] [data-testid="message-contents"] { background:var(--cbc-bg3) !important; color:var(--cbc-fg) !important; border-radius:18px 18px 18px 4px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="message-contents"] * { color:inherit !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="message-contents"] a { text-decoration:underline !important; }
+  html.cbc-dmstyle #messaging-container [data-testid^="message-timestamp"] { color:var(--cbc-dim) !important; font-size:11px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="paid-messaging-menu-and-inputs"] { background:var(--cbc-bg2) !important; border-top:1px solid var(--cbc-line) !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="paid-messaging-menu-and-inputs"] div { background-color:transparent !important; border-color:transparent !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="dm-input"] { background:var(--cbc-input) !important; color:var(--cbc-fg) !important; border:1px solid var(--cbc-border) !important; border-radius:20px !important;
+    padding:10px 14px !important; font-size:16px !important; box-sizing:border-box !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="dm-input"]::placeholder { color:var(--cbc-dim) !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="tokens-btn"], html.cbc-dmstyle #messaging-container [data-testid="gallery-btn"] { color:var(--cbc-acc) !important; background:transparent !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="conversation-list-item"] { border-radius:12px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="conversation-list-item"] [data-testid="username"] { font-size:15px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="message-preview"], html.cbc-dmstyle #messaging-container [data-testid="message-preview"] * { color:var(--cbc-dim) !important; font-size:13px !important; }
+  html.cbc-dmstyle #messaging-container [data-testid="message-timestamp"] { color:var(--cbc-dim) !important; font-size:12px !important; }
+  html.cbc-dmstyle #messaging-container input[type="text"], html.cbc-dmstyle #messaging-container input[type="search"], html.cbc-dmstyle #messaging-container input:not([type]) {
+    background:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; border:1px solid var(--cbc-border) !important; border-radius:12px !important; font-size:16px !important; }
+  @media (hover:hover) { html.cbc-dmstyle #messaging-container [data-testid="conversation-list-item"]:hover { background:var(--cbc-bg2) !important; } }
+
+  /* Our room chat design (computer and phone rooms, with or without video). The site's chat still
+     does everything; this only restyles it using the site's data-testid labels. */
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root), html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) * { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-msg-scroll-wrapper], html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .msg-list-wrapper-split, html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-base"], html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .message-list,
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="message-list"], html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .BaseRoomTab, html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) #ChatTabContents { background:var(--cbc-bg) !important; color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"] { padding:5px 12px !important; margin:0 !important; background:transparent !important; color:var(--cbc-fg) !important; line-height:1.45 !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message-username"], html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"] .username { font-weight:700 !important; margin-right:4px !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message-text"] { color:var(--cbc-fg) !important; }
+  /* the site's name colours are made for light backgrounds: brighten them on dark themes */
+  html.cbc-roomstyle.cbc-app:not(.cbc-theme-light) :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="chat-message-username"], [data-testid="chat-message"] .username) { filter:brightness(1.7) saturate(1.2); }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="room-notice"] { background:var(--cbc-bg2) !important; border:0 !important; border-left:3px solid var(--cbc-acc) !important; border-radius:10px !important;
+    margin:3px 0 !important; padding:6px 10px !important; font-size:calc(var(--cbc-chat-font) - 2px) !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="room-notice"] *:not(img) { color:var(--cbc-dim) !important; background:transparent !important; font-weight:400 !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .roomNotice__arrowDiv svg { fill:var(--cbc-dim) !important; }
+  @media (hover:hover) { html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"]:hover { background:var(--cbc-bg2) !important; } }
+  /* tabs: computer (CHAT / MESSAGE / USERS) and phone (Chat / Private / Tokens / Bio / More Rooms) */
+  html.cbc-roomstyle.cbc-app #ChatTabContainer > :first-child, html.cbc-roomstyle.cbc-app #mobile-room-root #tab-room-header { background:var(--cbc-bg2) !important; border-bottom:1px solid var(--cbc-line) !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .chat-tab-handle, html.cbc-roomstyle.cbc-app #mobile-room-root #tab-room-header li { background:transparent !important; color:var(--cbc-dim) !important; border:0 !important; border-radius:0 !important; font-weight:600 !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .chat-tab-handle.active, html.cbc-roomstyle.cbc-app #mobile-room-root #tab-room-header li.activeTab { color:var(--cbc-fg) !important; box-shadow:inset 0 -2px 0 var(--cbc-acc) !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .chat-tab-handle *, html.cbc-roomstyle.cbc-app #mobile-room-root #tab-room-header li * { color:inherit !important; }
+  /* message box and buttons */
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) [data-testid="send-button"] { background:var(--cbc-acc) !important; color:#fff !important; border:0 !important; border-radius:10px !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root [data-testid="chat-input"] { background:var(--cbc-input) !important; color:var(--cbc-fg) !important; border:1px solid var(--cbc-border) !important; border-radius:20px !important; padding-left:12px !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root [data-testid="send-tip-button"] { background:var(--cbc-bg3) !important; color:var(--cbc-fg) !important; border-radius:12px !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root form, html.cbc-roomstyle.cbc-app #mobile-room-root .bottomBar { background:var(--cbc-bg2) !important; }
+  html.cbc-app.cbc-watch [data-cbc-video] { border-bottom:1px solid var(--cbc-line) !important; }
+
+  /* Hide pictures & GIFs in chat (custom emoticons, animated GIFs, app banners). Regular emoji stay. */
+  html.cbc-nochatimg :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="chat-message"], [data-testid="room-notice"]) img:not(.emojiChat),
+  html.cbc-nochatimg #messaging-container [data-testid="emoticonImg"] { display:none !important; }
+  html.cbc-nochatimg :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"] * { background-image:none !important; }
+  /* Hide tip and token buttons */
+  html.cbc-notips :is([data-testid="tokens-btn"], [data-testid="send-tip-button"], [data-testid="tokens-tab"]) { display:none !important; }
+  html.cbc-notips #mobile-room-root #tab-room-header li:has([data-testid="tokens-tab"]) { display:none !important; }
+  /* Hide app notices (tip menus, goal boards, bots) */
+  html.cbc-nonotices :is(#ChatTabContainer, #mobile-room-root) [data-testid="room-notice"] { display:none !important; }
+  /* separate rule: browsers without :has() drop only this line */
+  html.cbc-nonotices :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"]:has([data-testid="room-notice"]) { display:none !important; }
+
+  /* Our own DM screen: drawn by this script; the site's DM stays hidden underneath as a fallback */
+  html.cbc-customdm.cbc-msgs body #messaging-container, html.cbc-customdm.cbc-msgs body #messaging-container * { visibility:hidden !important; }
+  #cbc-dm { display:none; position:fixed; top:var(--cbc-bar); left:0; right:0; bottom:var(--cbc-kb, 0px); z-index:2147482980; flex-direction:column;
+    background:var(--cbc-bg); color:var(--cbc-fg); font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  html.cbc-customdm #cbc-dm { display:flex; }
+  #cbc-dm .cbc-dm-list { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:12px 12px 6px; display:flex; flex-direction:column; gap:3px; }
+  #cbc-dm .cbc-dm-day { align-self:center; margin:12px 0 6px; padding:3px 10px; border-radius:999px; background:var(--cbc-bg2); color:var(--cbc-dim); font-size:12px; }
+  #cbc-dm .cbc-dm-row { display:flex; }
+  #cbc-dm .cbc-dm-row.cbc-me { justify-content:flex-end; }
+  #cbc-dm .cbc-dm-bubble { max-width:78%; padding:8px 12px; border-radius:18px 18px 18px 4px; background:var(--cbc-bg3); color:var(--cbc-fg);
+    font-size:var(--cbc-chat-font); white-space:pre-wrap; word-break:break-word; }
+  #cbc-dm .cbc-me .cbc-dm-bubble { background:var(--cbc-me); color:#fff; border-radius:18px 18px 4px 18px; }
+  #cbc-dm .cbc-dm-bubble.cbc-pending { opacity:.6; }
+  #cbc-dm .cbc-dm-bubble.cbc-failed { outline:2px solid var(--cbc-bad); }
+  #cbc-dm .cbc-dm-note { font-size:12px; opacity:.8; margin-top:3px; }
+  #cbc-dm .cbc-dm-time { font-size:11px; color:var(--cbc-dim); margin:2px 6px 6px; }
+  #cbc-dm .cbc-me + .cbc-dm-time { text-align:right; }
+  #cbc-dm .cbc-dm-more { align-self:center; margin:4px 0 10px; }
+  #cbc-dm .cbc-dm-empty { margin:auto; color:var(--cbc-dim); text-align:center; padding:20px; }
+  #cbc-dm .cbc-dm-compose { display:flex; gap:8px; align-items:flex-end; padding:8px 10px calc(8px + env(safe-area-inset-bottom)); background:var(--cbc-bg2); border-top:1px solid var(--cbc-line); }
+  #cbc-dm .cbc-dm-compose textarea { flex:1; resize:none; max-height:120px; min-height:40px; box-sizing:border-box; padding:9px 14px; border-radius:20px;
+    border:1px solid var(--cbc-border); background:var(--cbc-input); color:var(--cbc-fg); font:16px/1.35 system-ui,-apple-system,sans-serif; outline:none; }
+  #cbc-dm .cbc-dm-send { flex:none; height:40px; padding:0 16px; border:0; border-radius:20px; background:var(--cbc-me); color:#fff; font:600 15px system-ui,sans-serif; cursor:pointer; }
+  #cbc-dm .cbc-dm-send[disabled] { opacity:.5; }
+  #cbc-dm .cbc-dm-error { padding:6px 12px; color:var(--cbc-bad); font-size:13px; }
+  #cbc-dm .cbc-dm-tools { display:none; align-items:center; gap:6px; padding:6px 10px; background:var(--cbc-bg2); border-bottom:1px solid var(--cbc-line); }
+  #cbc-dm.cbc-searching .cbc-dm-tools { display:flex; }
+  #cbc-dm .cbc-dm-search { flex:1; display:none; }
+  #cbc-dm.cbc-searching .cbc-dm-search { display:block; }
+  #cbc-dm .cbc-dm-search input { width:100%; box-sizing:border-box; padding:7px 12px; border-radius:16px; border:1px solid var(--cbc-border); background:var(--cbc-input); color:var(--cbc-fg); font:16px system-ui,sans-serif; outline:none; }
+  #cbc-dm .cbc-dm-tools .cbc-grow { flex:1; color:var(--cbc-dim); font-size:13px; }
+  #cbc-dm.cbc-searching .cbc-dm-tools .cbc-grow { display:none; }
+  #cbc-dm .cbc-icon { flex:none; width:38px; height:38px; border-radius:50%; border:0; background:transparent; color:var(--cbc-fg); font-size:18px; cursor:pointer; }
+  #cbc-dm .cbc-icon:active { background:var(--cbc-bg3); }
+  #cbc-dm .cbc-dm-qr { display:none; gap:6px; overflow-x:auto; padding:8px 10px 0; background:var(--cbc-bg2); }
+  #cbc-dm.cbc-qr-open .cbc-dm-qr { display:flex; }
+  #cbc-dm .cbc-qr-chip { flex:none; padding:7px 12px; border-radius:999px; border:1px solid var(--cbc-border); background:var(--cbc-bg3); color:var(--cbc-fg); font:14px system-ui,sans-serif; cursor:pointer; white-space:nowrap; }
+  #cbc-dm .cbc-dm-photo { display:block; margin:2px 0; padding:10px 12px; border-radius:12px; border:1px dashed var(--cbc-border); background:transparent; color:inherit; font:14px system-ui,sans-serif; cursor:pointer; }
+  #cbc-dm img.cbc-reveal { display:block; max-width:min(260px, 100%); max-height:320px; border-radius:12px; margin:2px 0; }
+  #cbc-dm .cbc-dm-tr { margin-top:5px; padding-top:5px; border-top:1px solid rgba(127,127,127,.3); font-size:calc(var(--cbc-chat-font) - 1px); opacity:.9; }
+  #cbc-dm .cbc-dm-new { align-self:stretch; display:flex; align-items:center; gap:10px; margin:10px 0 4px; color:var(--cbc-acc); font-size:12px; font-weight:600; }
+  #cbc-dm .cbc-dm-new::before, #cbc-dm .cbc-dm-new::after { content:""; flex:1; height:1px; background:var(--cbc-acc); opacity:.5; }
+  #cbc-dm .cbc-dm-bubble { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+  #cbc-dm .cbc-dm-bubble.cbc-pressed { filter:brightness(1.15); }
+  #cbc-dm .cbc-dm-emoji { display:none; grid-template-columns:repeat(8, 1fr); gap:2px; padding:8px 10px 0; max-height:180px; overflow-y:auto; background:var(--cbc-bg2); }
+  #cbc-dm.cbc-emoji-open .cbc-dm-emoji { display:grid; }
+  #cbc-dm .cbc-dm-emoji button { border:0; background:transparent; font-size:24px; padding:6px 0; border-radius:8px; cursor:pointer; }
+  #cbc-dm .cbc-dm-emoji button:active { background:var(--cbc-bg3); }
+  #cbc-dialog { max-height:86vh; overflow-y:auto; }
+  #cbc-dm mark { background:rgba(255,213,0,.45); color:inherit; border-radius:3px; }
+
+  /* Quick hide (decoy clock screen) and app lock */
+  html.cbc-locked body, html.cbc-decoyed body { visibility:hidden !important; }
+  html.cbc-locked #cbc-lock, html.cbc-decoyed #cbc-decoy, html.cbc-locked #cbc-dialog-wrap { visibility:visible !important; }
+  html.cbc-locked #cbc-dialog-wrap { z-index:2147483647; }
+  html.cbc-locked, html.cbc-decoyed { background:#000 !important; }
+  #cbc-decoy, #cbc-lock { position:fixed; inset:0; z-index:2147483647; display:none; flex-direction:column; align-items:center; justify-content:center;
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; -webkit-user-select:none; user-select:none; touch-action:manipulation; }
+  html.cbc-decoyed #cbc-decoy { display:flex; background:#000; color:#f2f2f2; }
+  #cbc-decoy .cbc-clock { font-size:min(22vw,120px); font-weight:200; letter-spacing:-2px; }
+  #cbc-decoy .cbc-date { font-size:20px; color:#a0a0a0; margin-top:6px; }
+  #cbc-decoy .cbc-alarm { margin-top:40px; color:#707070; font-size:15px; }
+  html.cbc-locked #cbc-lock { display:flex; background:var(--cbc-bg); color:var(--cbc-fg); }
+  #cbc-lock h2 { font-weight:600; font-size:20px; margin:0 0 18px; }
+  .cbc-dots { display:flex; gap:16px; margin-bottom:28px; }
+  .cbc-dots span { width:14px; height:14px; border-radius:50%; border:2px solid var(--cbc-dim); }
+  .cbc-dots span.cbc-on { background:var(--cbc-acc); border-color:var(--cbc-acc); }
+  .cbc-dots.cbc-wrong { animation:cbc-shake .35s; }
+  @keyframes cbc-shake { 25% { transform:translateX(-10px); } 75% { transform:translateX(10px); } }
+  .cbc-keypad { display:grid; grid-template-columns:repeat(3, 72px); gap:14px; }
+  .cbc-keypad button { width:72px; height:72px; border-radius:50%; border:0; background:var(--cbc-bg3); color:var(--cbc-fg); font:500 26px system-ui,sans-serif; cursor:pointer; }
+  .cbc-keypad button:active { background:var(--cbc-border); }
+  .cbc-keypad .cbc-blank { visibility:hidden; }
+  .cbc-lock-link { margin-top:22px; background:none; border:0; color:var(--cbc-dim); font:14px system-ui,sans-serif; text-decoration:underline; cursor:pointer; }
+
+  /* Room chat: messages that mention you, and messages from favourites */
+  :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"].cbc-hl-me { background:color-mix(in srgb, var(--cbc-acc) 16%, transparent) !important; box-shadow:inset 3px 0 0 var(--cbc-acc) !important; }
+  :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"].cbc-hl-fav { box-shadow:inset 3px 0 0 #f5c542 !important; }
+  :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"].cbc-hl-me.cbc-hl-fav { box-shadow:inset 3px 0 0 #f5c542, inset 6px 0 0 var(--cbc-acc) !important; }
+  html.cbc-roomfilter :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"]:not(.cbc-hl-me):not(.cbc-hl-fav) { display:none !important; }
+
+  /* Privacy: video and pictures */
+  html.cbc-privacy video, html.cbc-privacy .video-js, html.cbc-privacy #player > *,
+  html.cbc-privacy [data-testid="preview-video-panel"], html.cbc-privacy:not(.cbc-forms) iframe:not([src*="recaptcha"]) { visibility:hidden !important; }
+  html.cbc-privacy #player { background:#000 !important; position:relative; }
+  html.cbc-privacy #player::before { content:"Video hidden"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#777; font:14px system-ui,sans-serif; visibility:visible; }
+  html.cbc-privacy img:not(.emojiChat):not([id^="cbc-"]):not(.cbc-reveal), html.cbc-privacy picture { filter:blur(24px) grayscale(1) !important; opacity:.25 !important; }
+  html.cbc-privacy.cbc-emotes [data-testid="emoticonImg"], html.cbc-privacy.cbc-emotes img.emoticon,
+  html.cbc-privacy.cbc-emotes [data-testid="chat-message"] img { filter:none !important; opacity:1 !important; }
+
+  /* App view: the chat panel fills the screen, everything else is hidden */
+  html.cbc-app, html.cbc-app body { overflow:hidden !important; min-width:0 !important; }
+  html.cbc-app #base { min-width:0 !important; visibility:hidden !important; }
+  html.cbc-app body > :not([id^="cbc-"]):not([id^="portal"]):not(#global-modals):not(#popup-host-root):not(#overlay-toast):not(#global-toast),
+  html.cbc-msgs body > :not([id^="cbc-"]):not([id^="portal"]):not(#global-modals):not(#popup-host-root):not(#overlay-toast):not(#global-toast),
+  html.cbc-home body > :not([id^="cbc-"]):not([id^="portal"]):not(#global-modals):not(#popup-host-root):not(#overlay-toast):not(#global-toast) { visibility:hidden !important; }
+  html.cbc-app, html.cbc-msgs, html.cbc-home { background:var(--cbc-bg) !important; }
+  /* Phone rooms: the site's own phone room (video strip + tabs + chat + message box) is moved up under
+     our top bar as one piece. Nothing inside is resized: the site positions those parts in exact pixels. */
+  html.cbc-app #mobile-room-root { visibility:visible !important; top:var(--cbc-bar) !important; height:calc(100% - var(--cbc-bar)) !important;
+    min-height:0 !important; z-index:1000 !important; }
+  /* The video controls layer is pinned to the video strip; move it with the room so it can't cover the tabs */
+  html.cbc-app #mobile-room-root #mobileVideoControls { top:var(--cbc-bar) !important; }
+  html.cbc-app.cbc-privacy #mobile-room-root #mobileVideoControls { pointer-events:none !important; }
+  html.cbc-app #ChatTabContainer, html.cbc-app [data-cbc-panel] {
+    visibility:visible !important; position:fixed !important; top:var(--cbc-bar) !important; left:0 !important; right:0 !important; bottom:0 !important;
+    width:auto !important; height:auto !important; min-height:0 !important; max-width:none !important; margin:0 !important; z-index:1000 !important;
+    background:var(--cbc-bg) !important; border-radius:0 !important; overflow:hidden !important;
+    padding-bottom:env(safe-area-inset-bottom) !important; box-sizing:border-box !important;
+  }
+  /* Video on in a room: video pinned on top, chat underneath */
+  html.cbc-app.cbc-watch [data-cbc-video] { visibility:visible !important; position:fixed !important; top:var(--cbc-bar) !important; left:0 !important; right:0 !important;
+    width:auto !important; height:var(--cbc-vh) !important; margin:0 !important; z-index:1001 !important; background:#000 !important; }
+  html.cbc-app.cbc-watch #ChatTabContainer, html.cbc-app.cbc-watch [data-cbc-panel] { top:calc(var(--cbc-bar) + var(--cbc-vh)) !important; }
+  /* Phones: lift full-screen views above the on-screen keyboard */
+  html.cbc-app body #ChatTabContainer, html.cbc-app body [data-cbc-panel], html.cbc-msgs body #messaging-container { bottom:var(--cbc-kb, 0px) !important; }
+  html body #cbc-home, html body #cbc-settings { bottom:var(--cbc-kb, 0px); }
+  html.cbc-app #ChatTabContainer > :first-child { height:38px !important; display:flex !important; align-items:flex-end !important; box-sizing:border-box !important; }
+  html.cbc-app #ChatTabContainer > :last-child { height:calc(100% - 38px) !important; }
+  html.cbc-app .chat-tab-handle { font-size:13px !important; padding:8px 12px !important; height:auto !important; }
+  html.cbc-app [data-testid="chat-message"] { font-size:var(--cbc-chat-font) !important; line-height:1.45 !important; }
+  html.cbc-app [data-testid="message-contents"] { font-size:var(--cbc-chat-font) !important; }
+  /* 16px inputs stop iPhones from zooming in when you tap the message box */
+  html.cbc-app [data-testid="chat-input"] { font-size:16px !important; line-height:22px !important; height:22px !important; color:var(--cbc-fg) !important; }
+  html.cbc-app [data-testid="dm-input"] { font-size:16px !important; line-height:22px !important; min-height:40px !important; padding:8px 12px !important;
+    background:var(--cbc-input) !important; color:var(--cbc-fg) !important; border:1px solid var(--cbc-border) !important; border-radius:12px !important; box-sizing:border-box !important; }
+  html.cbc-app .chat-row-div { height:auto !important; padding:8px !important; background:var(--cbc-bg2) !important; border-top:1px solid var(--cbc-line) !important; }
+  html.cbc-app .inputDiv { height:auto !important; min-height:42px !important; align-items:center !important; background:var(--cbc-input) !important;
+    border:1px solid var(--cbc-border) !important; border-radius:12px !important; }
+  html.cbc-app [data-testid="send-button"] { min-height:34px !important; padding:0 14px !important; border-radius:10px !important; font-size:14px !important; }
+
+  /* Top bar */
+  #cbc-bar { position:fixed; top:0; left:0; right:0; height:var(--cbc-bar); z-index:2147483000; display:none; align-items:center; gap:8px;
+    padding:0 10px; padding-top:env(safe-area-inset-top); background:var(--cbc-bg2); color:var(--cbc-fg); font:600 16px system-ui,-apple-system,sans-serif;
+    border-bottom:1px solid var(--cbc-line); box-sizing:border-box; }
+  html.cbc-app #cbc-bar, html.cbc-home #cbc-bar, html.cbc-msgs #cbc-bar { display:flex; }
+  html:not(.cbc-app) #cbc-video-btn, html:not(.cbc-app) #cbc-listen-btn, html:not(.cbc-needsound) #cbc-sound-btn, html.cbc-home #cbc-back, html:not(.cbc-home) #cbc-refresh { display:none; }
+  html:not(.cbc-dm-user) #cbc-watch-btn { display:none; }
+  #cbc-bar .cbc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:none; border:0; color:inherit; font:inherit; text-align:left; padding:0; }
+  html.cbc-app #cbc-bar .cbc-title { cursor:pointer; }
+  .cbc-acct-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:7px; vertical-align:1px; }
+  .cbc-kbd { display:inline-block; min-width:22px; padding:2px 7px; border:1px solid var(--cbc-border); border-bottom-width:2px; border-radius:6px; font:600 13px ui-monospace,monospace; text-align:center; background:var(--cbc-bg3); }
+  #cbc-bar .cbc-title small { color:var(--cbc-dim); font-weight:400; margin-left:6px; }
+  #cbc-listen-btn { padding:7px 10px; font-size:17px; line-height:1; }
+  html.cbc-listening #cbc-listen-btn { background:var(--cbc-acc); color:#fff; }
+  #cbc-sound-btn { background:var(--cbc-acc); color:#fff; animation:cbc-pulse 1.4s ease-in-out infinite; }
+  @keyframes cbc-pulse { 50% { opacity:.6; } }
+  #cbc-refresh { font-size:18px; line-height:1; padding:7px 11px; }
+  #cbc-refresh.cbc-spin { animation:cbc-spin .8s linear infinite; pointer-events:none; opacity:.7; }
+  @keyframes cbc-spin { to { transform:rotate(360deg); } }
+  .cbc-btn { background:var(--cbc-bg3); color:var(--cbc-fg); border:0; border-radius:10px; padding:8px 12px; font:500 14px system-ui,sans-serif; cursor:pointer; }
+  .cbc-btn:active { opacity:.7; }
+  .cbc-btn.cbc-acc { background:var(--cbc-acc); color:#fff; }
+  .cbc-btn.cbc-danger { background:rgba(255,107,107,.14); color:var(--cbc-bad); }
+  .cbc-btn[disabled] { opacity:.5; cursor:default; }
+  #cbc-fab { position:fixed; right:14px; bottom:calc(14px + env(safe-area-inset-bottom)); z-index:2147483000; width:48px; height:48px; border-radius:50%;
+    background:var(--cbc-acc); color:#fff; border:0; font:22px system-ui,sans-serif; box-shadow:0 4px 14px rgba(0,0,0,.4); cursor:pointer; }
+  html.cbc-app #cbc-fab, html.cbc-home #cbc-fab, html.cbc-msgs #cbc-fab { display:none; }
+  html.cbc-msgs .cbc-title, html.cbc-app .cbc-title { cursor:pointer; }
+
+  /* Messages page: inbox and conversation fill the screen */
+  html.cbc-msgs, html.cbc-msgs body { overflow:hidden !important; min-width:0 !important; }
+  html.cbc-msgs #base { min-width:0 !important; visibility:hidden !important; }
+  html.cbc-msgs #messaging-container { visibility:visible !important; position:fixed !important; top:var(--cbc-bar) !important; left:0 !important; right:0 !important;
+    bottom:0 !important; width:auto !important; height:auto !important; min-height:0 !important; max-width:none !important; max-height:none !important; margin:0 !important;
+    z-index:1000 !important; background:var(--cbc-bg) !important; padding-bottom:env(safe-area-inset-bottom) !important; box-sizing:border-box !important; }
+  html.cbc-msgs #messaging-container > div { height:100% !important; max-height:none !important; }
+  /* Phones size the open conversation to the full screen; fit it below our bar so the message box stays visible */
+  html.cbc-msgs #messaging-container [data-testid^="message-list-id"],
+  html.cbc-msgs #messaging-container [data-testid^="message-list-id"] > div { height:100% !important; max-height:100% !important; min-height:0 !important; }
+  html.cbc-msgs [data-testid="message-contents"] { font-size:var(--cbc-chat-font) !important; }
+  html.cbc-msgs [data-testid="dm-input"] { font-size:16px !important; }
+  /* Opening someone shows only your conversation with them, like the PM view in a room */
+  html.cbc-msgs.cbc-dm-user [data-testid="inbox"] { display:none !important; }
+  html.cbc-msgs.cbc-dm-user [data-testid="inbox"] ~ *:not(:last-child) { display:none !important; }
+  html.cbc-msgs.cbc-dm-user [data-testid="inbox"] ~ *:last-child { flex:1 1 auto !important; width:100% !important; max-width:100% !important; min-width:0 !important; }
+  /* Never wider than the screen (phone rows hide swipe buttons that would otherwise stretch the list) */
+  html.cbc-msgs #messaging-container, html.cbc-msgs #messaging-container [data-testid="inbox"] { max-width:100vw !important; overflow-x:hidden !important; }
+  html.cbc-msgs [data-testid="merge-pm-dm-alert"] { display:none !important; }
+  /* Phones on the inbox page: just the list */
+  @media (max-width:700px) {
+    html.cbc-msgs:not(.cbc-dm-user) [data-testid="inbox"] ~ * { display:none !important; }
+    html.cbc-msgs:not(.cbc-dm-user) [data-testid="inbox"] { flex:1 1 auto !important; width:100% !important; max-width:100% !important; min-width:0 !important; }
+  }
+
+  #cbc-toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:2147483647; max-width:90vw;
+    background:var(--cbc-bg3); color:var(--cbc-fg); padding:10px 14px; border-radius:12px; font:14px/1.35 system-ui,sans-serif; box-shadow:0 6px 20px rgba(0,0,0,.4); }
+
+  /* Following screen */
+  html.cbc-home, html.cbc-home body { overflow:hidden !important; min-width:0 !important; }
+  html.cbc-home #base { min-width:0 !important; visibility:hidden !important; }
+  #cbc-home { display:none; position:fixed; top:calc(var(--cbc-bar) + var(--cbc-tabs)); left:0; right:0; bottom:0; overflow:auto; -webkit-overflow-scrolling:touch; z-index:2147482990;
+    background:var(--cbc-bg); color:var(--cbc-fg); font:15px/1.35 system-ui,-apple-system,sans-serif; padding:0 0 calc(16px + env(safe-area-inset-bottom)); box-sizing:border-box; }
+  html.cbc-home #cbc-home { display:block; }
+  #cbc-tabs { display:none; position:fixed; top:var(--cbc-bar); left:0; right:0; height:var(--cbc-tabs); z-index:2147483605; gap:6px; padding:7px 10px;
+    background:var(--cbc-bg2); border-bottom:1px solid var(--cbc-line); box-sizing:border-box; justify-content:center; font-family:system-ui,-apple-system,sans-serif; }
+  html.cbc-home #cbc-tabs { display:flex; }
+  #cbc-tabs button { flex:1; max-width:220px; background:none; border:0; border-radius:10px; color:var(--cbc-dim); font:600 15px system-ui,sans-serif; cursor:pointer; }
+  #cbc-tabs button.cbc-on { background:var(--cbc-bg3); color:var(--cbc-fg); }
+  .cbc-badge { display:inline-block; min-width:18px; height:18px; line-height:18px; padding:0 5px; margin-left:6px; border-radius:9px; background:var(--cbc-acc);
+    color:#fff; font:700 11px system-ui,sans-serif; text-align:center; box-sizing:border-box; vertical-align:1px; }
+  #cbc-home .cbc-time { flex:none; color:var(--cbc-dim); font-size:12px; margin-left:8px; }
+  #cbc-home .cbc-unread .cbc-name { color:var(--cbc-fg); }
+  #cbc-home .cbc-unread .cbc-sub { color:var(--cbc-fg); font-weight:600; }
+  #cbc-settings.cbc-in-tab { top:calc(var(--cbc-bar) + var(--cbc-tabs)); z-index:2147482995; }
+  #cbc-settings.cbc-in-tab.cbc-at-main .cbc-s-head { display:none; }
+  #cbc-dialog .cbc-choices { display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+  #cbc-dialog .cbc-choices .cbc-btn { padding:12px; font-size:15px; text-align:left; }
+  #cbc-dialog .cbc-choices .cbc-btn small { display:block; font-weight:400; font-size:12px; opacity:.75; margin-top:2px; }
+  #cbc-home .cbc-wrap { max-width:640px; margin:0 auto; }
+  #cbc-home, #cbc-dm .cbc-dm-list, #cbc-settings .cbc-s-body { overscroll-behavior-y:contain; }
+  #cbc-home .cbc-ptr { height:0; overflow:hidden; display:flex; align-items:flex-end; justify-content:center; color:var(--cbc-dim); font-size:13px; transition:height .15s; }
+  #cbc-home .cbc-ptr.cbc-pulling { transition:none; }
+  #cbc-home .cbc-acct { display:flex; align-items:center; gap:10px; padding:10px 14px 0; color:var(--cbc-dim); font-size:13px; }
+  #cbc-home .cbc-acct b { color:var(--cbc-fg); font-weight:600; }
+  #cbc-home .cbc-acct .cbc-grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #cbc-home .cbc-acct .cbc-btn { padding:6px 12px; min-height:34px; font-size:13px; }
+  #cbc-home .cbc-search { position:sticky; top:0; z-index:1; padding:10px 12px; background:var(--cbc-bg); }
+  #cbc-home .cbc-filters { display:flex; gap:6px; overflow-x:auto; padding:8px 0 0; scrollbar-width:none; }
+  #cbc-home .cbc-filters:empty { display:none; }
+  #cbc-home .cbc-filters button { flex:none; padding:6px 12px; border-radius:999px; border:1px solid var(--cbc-border); background:transparent; color:var(--cbc-dim); font:600 13px system-ui,sans-serif; cursor:pointer; white-space:nowrap; }
+  #cbc-home .cbc-filters button.cbc-on { background:var(--cbc-acc); border-color:var(--cbc-acc); color:#fff; }
+  .cbc-log-row { display:flex; gap:10px; padding:8px 14px; border-bottom:1px solid var(--cbc-line); font-size:14px; }
+  .cbc-log-row:last-child { border-bottom:0; }
+  .cbc-log-row .cbc-t { flex:none; width:70px; color:var(--cbc-dim); }
+  #cbc-home .cbc-search input { width:100%; box-sizing:border-box; background:var(--cbc-bg2); color:var(--cbc-fg); border:1px solid var(--cbc-border); border-radius:12px;
+    padding:10px 12px; font:16px system-ui,sans-serif; outline:none; }
+  #cbc-home .cbc-sec { display:flex; justify-content:space-between; align-items:center; padding:14px 16px 6px; color:var(--cbc-dim); font-size:12px;
+    text-transform:uppercase; letter-spacing:.06em; cursor:pointer; user-select:none; }
+  #cbc-home .cbc-person { display:flex; align-items:center; gap:12px; flex:1; min-width:0; padding:10px 16px; background:none; border:0; color:inherit; text-align:left;
+    font:inherit; cursor:pointer; box-sizing:border-box; }
+  #cbc-home .cbc-person:active { background:var(--cbc-bg2); }
+  @media (hover:hover) { #cbc-home .cbc-person:hover { background:var(--cbc-bg2); } }
+  /* Touch: no double-tap zoom delay, no grey tap flash, no long-press text selection on controls */
+  #cbc-bar button, #cbc-tabs button, #cbc-home button, #cbc-settings button, #cbc-settings label.cbc-item, #cbc-dialog button, #cbc-fab {
+    touch-action:manipulation; -webkit-tap-highlight-color:transparent; -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+  #cbc-bar .cbc-title { min-height:40px; }
+  .cbc-av { position:relative; flex:none; width:42px; height:42px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-weight:700; font-size:17px; color:#fff; }
+  .cbc-dot { position:absolute; right:0; bottom:0; width:12px; height:12px; border-radius:50%; background:var(--cbc-ok); border:2px solid var(--cbc-bg); }
+  #cbc-home .cbc-off .cbc-av { opacity:.45; }
+  #cbc-home .cbc-off .cbc-dot { display:none; }
+  #cbc-home .cbc-info { flex:1; min-width:0; }
+  #cbc-home .cbc-name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #cbc-home .cbc-sub { color:var(--cbc-dim); font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #cbc-home .cbc-more { flex:none; background:none; border:0; color:var(--cbc-dim); font-size:20px; padding:8px 14px; cursor:pointer; }
+  .cbc-empty { padding:40px 24px; text-align:center; color:var(--cbc-dim); }
+  .cbc-empty .cbc-btn { margin-top:14px; }
+  .cbc-warn { margin:6px 12px; padding:10px 12px; border-radius:10px; background:rgba(255,193,7,.14); color:var(--cbc-fg); border:1px solid rgba(255,193,7,.35); font-size:13px; }
+
+  /* Settings page */
+  #cbc-settings { position:fixed; inset:0; z-index:2147483620; background:var(--cbc-bg); color:var(--cbc-fg); display:flex; flex-direction:column;
+    font:15px/1.4 system-ui,-apple-system,sans-serif; }
+  #cbc-settings .cbc-s-head { flex:none; height:var(--cbc-bar); display:flex; align-items:center; gap:8px; padding:0 10px; padding-top:env(safe-area-inset-top);
+    background:var(--cbc-bg2); border-bottom:1px solid var(--cbc-line); box-sizing:content-box; font-weight:600; font-size:16px; }
+  #cbc-settings .cbc-s-head .cbc-grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #cbc-settings .cbc-s-body { flex:1; overflow:auto; -webkit-overflow-scrolling:touch; padding:12px 12px calc(28px + env(safe-area-inset-bottom)); }
+  #cbc-settings .cbc-s-wrap { max-width:640px; margin:0 auto; }
+  .cbc-gtitle { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--cbc-dim); margin:20px 8px 6px; }
+  .cbc-gnote { font-size:12px; color:var(--cbc-dim); margin:6px 8px 0; }
+  .cbc-group { background:var(--cbc-bg2); border-radius:14px; overflow:hidden; }
+  .cbc-item { display:flex; align-items:center; gap:12px; width:100%; min-height:50px; padding:11px 14px; box-sizing:border-box; background:none; border:0;
+    border-bottom:1px solid var(--cbc-line); color:inherit; font:inherit; text-align:left; cursor:pointer; }
+  .cbc-item:last-child { border-bottom:0; }
+  .cbc-item:active { background:var(--cbc-bg3); }
+  .cbc-item.cbc-static { cursor:default; }
+  .cbc-item .cbc-grow { flex:1; min-width:0; }
+  .cbc-item .cbc-desc { color:var(--cbc-dim); font-size:12px; margin-top:2px; }
+  .cbc-item .cbc-val { color:var(--cbc-dim); font-size:14px; }
+  .cbc-item .cbc-chev { color:var(--cbc-dim); font-size:20px; line-height:1; }
+  .cbc-item.cbc-red { color:var(--cbc-bad); }
+  .cbc-switch { -webkit-appearance:none; appearance:none; flex:none; position:relative; width:48px; height:28px; border-radius:14px; background:var(--cbc-border); cursor:pointer;
+    transition:background .15s; margin:0; }
+  .cbc-switch::after { content:""; position:absolute; top:3px; left:3px; width:22px; height:22px; border-radius:50%; background:#fff; transition:left .15s; }
+  .cbc-switch:checked { background:var(--cbc-acc); }
+  .cbc-switch:checked::after { left:23px; }
+  .cbc-seg { display:inline-flex; background:var(--cbc-bg3); border-radius:10px; padding:2px; flex:none; }
+  .cbc-seg button { background:none; border:0; color:var(--cbc-dim); padding:6px 10px; border-radius:8px; font:500 13px system-ui,sans-serif; cursor:pointer; }
+  .cbc-seg button.cbc-on { background:var(--cbc-acc); color:#fff; }
+  .cbc-themes { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; padding:12px; }
+  .cbc-theme { display:flex; flex-direction:column; align-items:center; gap:8px; padding:10px 4px; background:none; border:2px solid transparent; border-radius:12px;
+    color:var(--cbc-fg); font:600 13px system-ui,sans-serif; cursor:pointer; }
+  .cbc-theme.cbc-on { border-color:var(--cbc-acc); background:var(--cbc-bg3); }
+  .cbc-swatch { width:34px; height:34px; border-radius:50%; }
+  .cbc-account { display:flex; align-items:center; gap:14px; padding:16px 14px; }
+  .cbc-account .cbc-av { width:52px; height:52px; font-size:21px; }
+  .cbc-account .cbc-who { font-weight:700; font-size:17px; }
+  .cbc-actions { display:flex; gap:8px; flex-wrap:wrap; padding:0 14px 14px; }
+  .cbc-actions .cbc-btn { flex:1; min-width:110px; padding:10px; }
+  .cbc-field { padding:10px 14px; border-bottom:1px solid var(--cbc-line); }
+  .cbc-field:last-child { border-bottom:0; }
+  .cbc-field > label { display:block; font-size:13px; color:var(--cbc-dim); margin-bottom:6px; }
+  .cbc-field input[type=text], .cbc-field input[type=email], .cbc-field input[type=number], .cbc-field textarea, .cbc-field select, .cbc-input {
+    width:100%; box-sizing:border-box; background:var(--cbc-input); color:var(--cbc-fg); border:1px solid var(--cbc-border); border-radius:10px; padding:10px 12px; font:16px system-ui,sans-serif; }
+  .cbc-field textarea { min-height:96px; resize:vertical; }
+  .cbc-field .cbc-help { font-size:12px; color:var(--cbc-dim); margin-top:4px; }
+  .cbc-field .cbc-err { font-size:13px; color:var(--cbc-bad); margin-top:4px; }
+  .cbc-checks { display:flex; flex-wrap:wrap; gap:6px; }
+  .cbc-checks label { display:flex; align-items:center; gap:6px; background:var(--cbc-bg3); padding:6px 10px; border-radius:999px; font-size:14px; cursor:pointer; }
+  .cbc-kv { display:flex; gap:12px; padding:10px 14px; border-bottom:1px solid var(--cbc-line); }
+  .cbc-kv:last-child { border-bottom:0; }
+  .cbc-kv .cbc-k { flex:none; width:38%; color:var(--cbc-dim); font-size:14px; }
+  .cbc-kv .cbc-v { flex:1; min-width:0; white-space:pre-wrap; word-break:break-word; }
+  .cbc-msg { margin:12px 4px; padding:10px 12px; border-radius:10px; font-size:14px; }
+  .cbc-msg.cbc-good { background:rgba(46,204,113,.14); color:var(--cbc-fg); border:1px solid rgba(46,204,113,.35); }
+  .cbc-msg.cbc-bad { background:rgba(255,107,107,.14); color:var(--cbc-fg); border:1px solid rgba(255,107,107,.35); }
+  .cbc-chips { display:flex; flex-wrap:wrap; gap:6px; padding:12px 14px; }
+  .cbc-chip { background:var(--cbc-bg3); border:0; color:var(--cbc-fg); border-radius:999px; padding:7px 11px; font:13px system-ui,sans-serif; cursor:pointer; }
+  .cbc-pad { padding:12px 14px; }
+  .cbc-row-btns { display:flex; gap:8px; margin-top:10px; }
+  .cbc-mono { font:12px ui-monospace,monospace !important; min-height:110px; }
+  @media (pointer:coarse) { .cbc-mono { font-size:16px !important; } }
+
+  /* Small dialogs */
+  #cbc-dialog-wrap { position:fixed; inset:0; z-index:2147483646; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; padding:20px; }
+  #cbc-dialog { width:100%; max-width:360px; background:var(--cbc-bg2); color:var(--cbc-fg); border-radius:16px; padding:18px; font:15px/1.4 system-ui,sans-serif; box-sizing:border-box; }
+  #cbc-dialog h3 { margin:0 0 8px; font-size:17px; }
+  #cbc-dialog .cbc-row-btns { justify-content:flex-end; margin-top:16px; }
+  `;
+
+  function injectStyle() {
+    const style = document.createElement('style');
+    style.id = 'cbc-style';
+    style.textContent = CSS;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  injectStyle();
+
+  // ---------- helpers ----------
+  const USER_RE = /^@?([a-z0-9_]{2,60}):?$/i;
+  const OUR_UI = '#cbc-bar, #cbc-fab, #cbc-home, #cbc-settings, #cbc-dialog-wrap, #cbc-dm, #cbc-tabs, #cbc-toast, #cbc-decoy, #cbc-lock';
+  const isOurs = (node) => {
+    const e = node.nodeType === 1 ? node : node.parentElement;
+    return !!(e && e.closest && e.closest(OUR_UI));
+  };
+  const isEditable = (e) => !!(e && e.closest && e.closest('input, textarea, select, [contenteditable="true"], script, style'));
+  const el = (tag, props = {}, ...kids) => {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (v === undefined || v === null) continue;
+      if (k === 'class') n.className = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+      else if (k in n) n[k] = v;
+      else n.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) if (kid != null && kid !== false) n.append(kid);
+    return n;
+  };
+  // Usernames are letters, digits and underscores only, so paths like /followed-cams/ never count as rooms.
+  const NOT_ROOMS = new Set(['tags', 'discover', 'merch', 'supporter', 'affiliates', 'contest', 'jobs', 'security', 'terms', 'privacy', 'billing',
+    'accounts', 'auth', 'p', 'apps', 'v2apps', 'emoticons', 'support', 'feedback', 'sitemap', 'tipping', 'photo_videos', 'my_collection', 'statsapi',
+    'settings', 'messages']);
+  const roomName = () => {
+    const parts = location.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'b' && parts[1]) return parts[1];
+    return parts.length === 1 && /^[a-z0-9_]+$/i.test(parts[0]) && !NOT_ROOMS.has(parts[0].toLowerCase()) && !new URLSearchParams(location.search).has('messaging') ? parts[0] : '';
+  };
+  // Phones open DMs as ?messaging= (or ?messaging=name) on any page, e.g. chaturbate.com/?messaging=
+  const hasDmParam = () => new URLSearchParams(location.search).has('messaging');
+  const isHomePath = () => !hasDmParam() && /^\/(followed-cams\/(offline\/)?)?$/.test(location.pathname);
+  const isMessagesPath = () => hasDmParam() || /^\/messages(\/[a-z0-9_]+)?\/?$/i.test(location.pathname);
+  // Who you're messaging: /messages/name, or the mobile form ?messaging=name.
+  const msgUser = () => (location.pathname.match(/^\/messages\/([a-z0-9_]+)/i) || [])[1]
+    || ((new URLSearchParams(location.search).get('messaging') || '').match(/^[a-z0-9_]+$/i) || [])[0] || '';
+  // Conversation address in the form the site uses on phones too.
+  // Is this Chaturbate's phone version? Every page says so in its built-in data (is_mobile: true).
+  let phoneSite = null;
+  function isPhoneSite() {
+    if (phoneSite !== null) return phoneSite;
+    for (const t of siteScripts()) {
+      const m = t.match(/\bis_mobile\s*:\s*(true|false)\b/);
+      if (m) return (phoneSite = m[1] === 'true');
+    }
+    if (document.getElementById('mobile-room-root') || document.querySelector('[data-testid="mobile-header"]')) return (phoneSite = true);
+    return document.readyState === 'loading' ? false : (phoneSite = false);
+  }
+  // Conversation address: the phone version opens DMs as ?messaging=name on the Following page;
+  // the computer version has its own Messages page at /messages/name.
+  const inboxUrl = () => (isPhoneSite() ? '/followed-cams/?messaging=' : '/messages/');
+  const dmUrl = (name) => (!isUsername(name) ? '' : isPhoneSite() ? `/followed-cams/?messaging=${encodeURIComponent(name)}` : `/messages/${name}`);
+  const audioOn = () => !!listening && listening.toLowerCase() === roomName().toLowerCase();
+  // A purchased photo set or video you chose to open from the Collection list (asked first).
+  const mediaPageOn = () => { try { return sessionStorage.getItem('cbc:showMedia') === location.pathname; } catch (e) { return false; } };
+  const videoOn = () => !settings.privacy || (!!watching && watching.toLowerCase() === roomName().toLowerCase()) || mediaPageOn();
+  function toast(text) {
+    const old = document.getElementById('cbc-toast');
+    if (old) old.remove();
+    const t = el('div', { id: 'cbc-toast' }, text);
+    document.body.append(t);
+    setTimeout(() => t.remove(), 5000);
+  }
+  const showName = (u) => nicks[(u || '').toLowerCase()] || u;
+  const avatarColor = (name) => {
+    let h = 0;
+    for (const c of name || '?') h = (h * 31 + c.charCodeAt(0)) % 360;
+    return `hsl(${h}, 45%, 38%)`;
+  };
+  const avatar = (name, online) => el('span', { class: 'cbc-av', style: `background:${avatarColor(name)}` },
+    (showName(name) || '?').charAt(0).toUpperCase(), online ? el('span', { class: 'cbc-dot' }) : null);
+  const getCookie = (name) => {
+    const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : '';
+  };
+  // Only ever navigate within the site (a name like "/evil.com" must not become "//evil.com").
+  const go = (path) => { if (typeof path === 'string' && /^\/(?![\/\\])/.test(path)) location.href = path; };
+  // Opening a room or DM from our screens: remember it, so the first Back press on that page can
+  // show our Following/DMs screen instantly instead of loading (and flashing) the previous page.
+  const goApp = (path) => {
+    try { sessionStorage.setItem('cbc:fromApp', path); sessionStorage.setItem('cbc:fromTab', typeof homeTab === 'string' ? homeTab : 'following'); } catch (e) { /* ignore */ }
+    go(path);
+  };
+  const isUsername = (n) => /^[a-z0-9_]{1,60}$/i.test(String(n || ''));
+
+  // ---------- talking to the site ----------
+  // Normal fetch first. If the answer looks like it came without your login, retry through the
+  // userscript manager, which always sends the browser's cookies.
+  function gmRequest(method, url, body, headers) {
+    const fn = (typeof GM !== 'undefined' && GM.xmlHttpRequest) || (typeof GM_xmlhttpRequest === 'function' ? GM_xmlhttpRequest : null);
+    if (!fn) return Promise.reject(new Error('no GM request'));
+    return new Promise((resolve, reject) => {
+      fn({
+        method, url: new URL(url, location.origin).href, data: body, headers, anonymous: false,
+        onload: (r) => resolve({ ok: r.status >= 200 && r.status < 300, status: r.status, text: r.responseText }),
+        onerror: () => reject(new Error('network')), ontimeout: () => reject(new Error('timeout')),
+      });
+    });
+  }
+  async function request(method, url, { body, viaGM = false, json } = {}) {
+    const headers = { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' };
+    if (json !== undefined) { body = JSON.stringify(json); headers['Content-Type'] = 'application/json'; }
+    if (method !== 'GET') headers['X-CSRFToken'] = getCookie('csrftoken');
+    if (viaGM) return gmRequest(method, url, body, headers);
+    // In Firefox, content.fetch runs as the page, so saves carry the page's Origin/Referer.
+    const doFetch = method !== 'GET' && typeof content !== 'undefined' && content && typeof content.fetch === 'function' ? content.fetch.bind(content) : fetch;
+    // Never wait forever: give up after 20 s so nothing stays stuck on "Loading…" or "Sending…".
+    // (The page's own fetch in Firefox can't take a signal from this script, so a timer race is used too.)
+    const ctl = doFetch === fetch && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => { if (ctl) ctl.abort(); reject(new Error('timeout')); }, 20000); });
+    try {
+      const res = await Promise.race([doFetch(url, { method, body, credentials: 'include', headers, signal: ctl ? ctl.signal : undefined }), timeout]);
+      return { ok: res.ok, status: res.status, text: await Promise.race([res.text(), timeout]) };
+    } finally { clearTimeout(timer); }
+  }
+  async function getJSON(url, opts) {
+    const r = await request('GET', url, opts);
+    if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+    return JSON.parse(r.text);
+  }
+
+  // ---------- account ----------
+  // The site's own inline scripts. Skips this script itself: some userscript managers insert it into
+  // the page as an inline <script>, and its notes mention the same words we search for.
+  function* siteScripts() {
+    for (const sc of document.scripts) {
+      const t = sc.textContent;
+      if (t && t.indexOf('cbc-cloak') < 0) yield t;
+    }
+  }
+  // auth: true / false / null (unknown). checked: the login check has finished (or failed).
+  const account = { name: '', auth: null, checked: false, checkFailed: false };
+  function readAccountFromPage() {
+    if (account.name) return account.name;
+    if (account.auth === false) return ''; // the page or the login check already said you're logged out
+    // 1. Every page embeds your account: window.$reactAppContext = { logged_in_user: {"username": "…"} }
+    for (const t of siteScripts()) {
+      if (t.indexOf('logged_in_user') < 0) continue;
+      const m = t.match(/logged_in_user\s*:\s*JSON\.parse\(\s*'\{\s*(?:\\u0022|")username(?:\\u0022|")\s*:\s*(?:\\u0022|")([a-z0-9_]+)/i);
+      if (m) { account.name = m[1]; account.auth = true; return account.name; }
+      if (/logged_in_user\s*:\s*(?:null|undefined|JSON\.parse\(\s*'null'\s*\))/.test(t)) { account.auth = false; return ''; }
+    }
+    // 2. The profile icon in the header ("User profile for name")
+    const icon = document.querySelector('[data-testid="user-profile-icon"]');
+    const m2 = icon && (icon.getAttribute('aria-label') || '').match(/for\s+([a-z0-9_]+)/i);
+    if (m2) { account.name = m2[1]; account.auth = true; return account.name; }
+    // 3. The header's Broadcast link (/b/name)
+    const link = document.querySelector('[data-testid="user-header-menu"] a[href*="/b/"], a.HeaderBroadcastLink[href*="/b/"]');
+    const m3 = link && link.getAttribute('href').match(/\/b\/([a-z0-9_]+)/i);
+    if (m3) { account.name = m3[1]; account.auth = true; }
+    return account.name;
+  }
+  let sessionCheck = null;
+  function checkSession() {
+    if (!sessionCheck) sessionCheck = doCheckSession().finally(() => { sessionCheck = null; });
+    return sessionCheck;
+  }
+  async function doCheckSession() {
+    try {
+      const data = await getJSON('/accounts/ajax_check_session_authenticated');
+      account.auth = !!data.authenticated;
+      if (!account.auth) account.name = '';
+      account.checkFailed = false;
+    } catch (e) {
+      account.checkFailed = account.auth === null; // only matters if the page didn't tell us either
+    }
+    account.checked = true;
+    if (account.auth) readAccountFromPage(); // the login check wins over anything left on the page
+    if (account.auth && account.name) rememberAccount(account.name);
+    if (account.auth === false) continueSwitch();
+    if (account.auth === false) forgetLists();
+    renderAccountLine();
+    return account;
+  }
+  // Saved lists (and DM previews) never outlive your login, and never show for another account.
+  function forgetLists() {
+    store.set('cache:following', null);
+    store.set('cache:dms', null);
+    if (typeof following !== 'undefined') Object.assign(following, { online: [], offline: [], loaded: false, at: 0 });
+    if (typeof dms !== 'undefined') Object.assign(dms, { threads: [], loaded: false, at: 0 });
+  }
+  const login = () => go('/auth/login/?next=' + encodeURIComponent(isHomePath() ? '/followed-cams/' : location.pathname));
+  function logout() {
+    confirmDialog('Log out?', account.name ? `You'll be logged out of ${account.name} in this browser.` : "You'll be logged out in this browser.", 'Log out', () => {
+      forgetLists();
+      const token = getCookie('csrftoken');
+      if (!token) { go('/auth/logout/'); return; } // the site's own logout page asks and logs you out
+      // Same request the site's own menu sends.
+      const form = el('form', { method: 'post', action: '/auth/logout/', style: 'display:none' },
+        el('input', { type: 'hidden', name: 'csrfmiddlewaretoken', value: token }));
+      document.body.append(form);
+      form.submit();
+    });
+  }
+
+  // ---------- video silencing ----------
+  function silence(v) {
+    try { v.muted = true; v.volume = 0; v.pause(); } catch (e) { /* ignore */ }
+  }
+  ['play', 'playing', 'volumechange'].forEach((type) =>
+    document.addEventListener(type, (e) => {
+      if (!videoOn() && !audioOn() && e.target instanceof HTMLVideoElement && !(e.target.paused && e.target.muted)) silence(e.target);
+    }, true)
+  );
+
+  // ---------- nicknames ----------
+  const original = new WeakMap(); // text node -> { text, shown }
+  const seen = new Map(); // lowercase -> real username, for the "people on this page" list
+
+  function remember(name) {
+    const m = (name || '').trim().match(USER_RE);
+    if (!m) return;
+    const key = m[1].toLowerCase();
+    seen.delete(key);
+    seen.set(key, m[1]);
+    if (seen.size > 40) seen.delete(seen.keys().next().value);
+  }
+
+  // Matches any nicknamed username as a whole word, e.g. "sweetchloe0118" in "1. sweetchloe0118 (56 tks)".
+  let nickRe = null;
+  function buildNickRe() {
+    const keys = Object.keys(nicks).filter((k) => /^[a-z0-9_]+$/.test(k)).sort((a, b) => b.length - a.length);
+    nickRe = keys.length ? new RegExp('(^|[^a-z0-9_])(' + keys.join('|') + ')(?![a-z0-9_])', 'gi') : null;
+  }
+
+  function nickTextNode(node) {
+    const parent = node.parentElement;
+    if (!parent || isOurs(node) || isEditable(parent)) return;
+    let rec = original.get(node);
+    const cur = node.nodeValue;
+    if (rec && cur !== rec.shown) { original.delete(node); rec = null; } // the site changed the text itself
+    const base = rec ? rec.text : cur;
+    const shown = nickRe ? base.replace(nickRe, (all, pre, name) => pre + nicks[name.toLowerCase()]) : base;
+    if (shown === base) {
+      if (rec) { node.nodeValue = base; original.delete(node); }
+      return;
+    }
+    if (cur !== shown) node.nodeValue = shown;
+    nicksEverShown = true;
+    original.set(node, { text: base, shown });
+    const whole = base.trim().match(USER_RE);
+    if (whole && !parent.title) parent.title = whole[1];
+  }
+
+  let nicksEverShown = false;
+  function scanNicks(rootNode) {
+    if (!rootNode || (!nickRe && !nicksEverShown)) return; // nothing to replace or restore
+    if (rootNode.nodeType === 3) { nickTextNode(rootNode); return; }
+    if (rootNode.nodeType !== 1 && rootNode.nodeType !== 9) return;
+    const walker = document.createTreeWalker(rootNode, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walker.nextNode())) {
+      if (n.nodeValue.length <= 4000) nickTextNode(n);
+    }
+  }
+
+  function collectNames(rootNode) {
+    if (!rootNode || rootNode.nodeType !== 1 || isOurs(rootNode)) return;
+    const q = (sel) => (rootNode.matches && rootNode.matches(sel) ? [rootNode] : []).concat([...rootNode.querySelectorAll(sel)]);
+    q('[data-testid="username"], [data-nick], [data-username], [class*="username" i]').forEach((e) => {
+      if (isOurs(e)) return;
+      const rec = [...e.childNodes].map((c) => original.get(c)).find(Boolean);
+      remember(e.getAttribute('data-nick') || e.getAttribute('data-username') || (rec ? rec.text : e.textContent));
+    });
+    // In room chat, the first short word of a message is usually the sender's name.
+    q('[data-testid="chat-message"]').forEach((msg) => {
+      const walker = document.createTreeWalker(msg, NodeFilter.SHOW_TEXT);
+      const first = walker.nextNode();
+      if (first) {
+        const rec = original.get(first);
+        const text = rec ? rec.text : first.nodeValue;
+        if (/^\s*@?[a-z0-9_]{2,60}\s*:?\s*$/i.test(text) && !/^notice:?$/i.test(text.trim())) remember(text);
+      }
+    });
+  }
+
+  async function saveNicks() {
+    await store.set('nicknames', nicks);
+    buildNickRe();
+    scanNicks(document.body);
+    refreshBar();
+    applyTitle();
+    renderFollowing();
+  }
+  async function setNick(user, nick) {
+    const u = (user || '').trim().replace(/^@/, '').replace(/:$/, '').toLowerCase();
+    if (!USER_RE.test(u)) return false;
+    if (nick && nick.trim()) nicks[u] = nick.trim(); else delete nicks[u];
+    await saveNicks();
+    return true;
+  }
+
+  // ---------- app view ----------
+  function findPanel() {
+    const known = document.getElementById('ChatTabContainer') || document.getElementById('mobile-room-root');
+    if (known) return known;
+    const marked = document.querySelector('[data-cbc-panel]');
+    if (marked) return marked;
+    // Fallback for other layouts (e.g. mobile): the closest box holding both the message list and the input.
+    const inputs = [...document.querySelectorAll('[data-testid="chat-input"]')];
+    const input = inputs.find((i) => i.offsetParent !== null) || inputs[0]; // the visible one (phones keep a hidden copy)
+    if (!input) return null;
+    let box = input.parentElement;
+    while (box && box !== document.body) {
+      if (box.querySelector('[data-testid="chat-message"], .message-list, [data-msg-scroll-wrapper]')) {
+        box.setAttribute('data-cbc-panel', '');
+        return box;
+      }
+      box = box.parentElement;
+    }
+    return null;
+  }
+
+  let bar, fab;
+  let titleTapTimer = null;
+  function buildBar() {
+    if (bar || !document.body) return;
+    bar = el('div', { id: 'cbc-bar' },
+      el('button', { class: 'cbc-btn', id: 'cbc-back', title: 'Back' }, '‹ Following'),
+      el('button', { class: 'cbc-title', title: 'Profile', onclick: () => {
+        const r = currentPerson();
+        if (!r) return;
+        clearTimeout(titleTapTimer);
+        titleTapTimer = setTimeout(() => { if (!root.classList.contains('cbc-decoyed')) openSettings('profile', r); }, settings.quickHide ? 360 : 0);
+      } }),
+      el('button', { class: 'cbc-btn', id: 'cbc-refresh', title: 'Refresh', onclick: () => (settings.homeTab === 'dms' ? loadDms(true) : loadFollowing(true)) }, '⟳'),
+      el('button', { class: 'cbc-btn', id: 'cbc-sound-btn', title: 'Turn sound on', onclick: () => startListening(true) }, '🔊 Tap for sound'),
+      el('button', { class: 'cbc-btn', id: 'cbc-listen-btn', title: 'Listen (audio only)', onclick: toggleListen }, '🎧'),
+      el('button', { class: 'cbc-btn', id: 'cbc-video-btn', onclick: toggleRoomVideo }),
+      el('button', { class: 'cbc-btn', id: 'cbc-watch-btn', title: 'Watch their video', onclick: () => watchRoom(msgUser()) }, 'Watch'),
+      el('button', { class: 'cbc-btn cbc-acc', onclick: () => (root.classList.contains('cbc-home') ? setTab('settings') : openSettings()), title: 'Settings' }, '☰'));
+    fab = el('button', { id: 'cbc-fab', onclick: () => openSettings(), title: 'Settings' }, '☰');
+    // Quick hide: double-tap the top bar (its empty space or the title).
+    onDoubleTap(bar, () => { if (settings.quickHide) { clearTimeout(titleTapTimer); showDecoy(); } }, (e) => !e.target.closest('button') || e.target.closest('.cbc-title'));
+    document.body.append(bar, fab);
+    refreshBar();
+  }
+
+  // The person this screen is about: the room you're in, or who you're messaging.
+  const currentPerson = () => (root.classList.contains('cbc-app') ? roomName() : root.classList.contains('cbc-msgs') ? msgUser() : '');
+
+  function refreshBar() {
+    if (!bar) return;
+    const room = currentPerson();
+    const title = bar.querySelector('.cbc-title');
+    title.textContent = room ? showName(room) : root.classList.contains('cbc-home') ? ({ following: 'Following', dms: 'DMs', settings: 'Settings' })[homeTab] || 'Chat' : root.classList.contains('cbc-msgs') ? 'Messages' : 'Chat';
+    if (room && nicks[room.toLowerCase()]) title.append(el('small', {}, room));
+    if (accounts.length > 1 && account.name) title.prepend(el('span', { class: 'cbc-acct-dot', title: account.name, style: `background:${accountColor(account.name)}` }));
+    // Narrow phones: shorter buttons so the name has room.
+    const narrow = window.innerWidth < 430 && root.classList.contains('cbc-app');
+    bar.querySelector('#cbc-video-btn').textContent = videoOn() ? (narrow ? 'Hide' : 'Hide video') : (narrow ? 'Video' : 'Show video');
+    bar.querySelector('#cbc-listen-btn').title = audioOn() ? 'Stop listening' : 'Listen (audio only)';
+    bar.querySelector('#cbc-back').onclick = () => goHome();
+    bar.querySelector('#cbc-back').textContent = narrow ? '‹' : '‹ Following';
+    bar.querySelector('#cbc-refresh').style.display = homeTab === 'settings' ? 'none' : '';
+  }
+
+  // If the full-screen view comes out empty on some layout, go back to the normal page
+  // (video and pictures stay hidden) instead of leaving a blank screen.
+  let fellBack = '';
+  function checkNotBlank() {
+    // With our own DM screen showing, the site's DM is hidden on purpose: check our screen instead.
+    if (root.classList.contains('cbc-customdm')) return;
+    const box = root.classList.contains('cbc-app') ? findPanel() : root.classList.contains('cbc-msgs') ? document.getElementById('messaging-container') : null;
+    if (!box) return;
+    const r = box.getBoundingClientRect();
+    const hasUi = box.querySelector('[data-testid="chat-input"], [data-testid="dm-input"], .chat-tab-handle, [data-testid="inbox"], [data-testid="conversation-list-item"]');
+    const visibleText = (box.innerText || '').trim().length;
+    if (r.height < 120 || r.width < 120 || !hasUi || !visibleText) {
+      fellBack = location.pathname + location.search;
+      uncloak();
+      applyMode();
+      toast("The chat-only view didn't fit this page, so it's shown normally. Video and pictures are still hidden.");
+    }
+  }
+
+  function applyMode() {
+    root.classList.toggle('cbc-privacy', !videoOn());
+    root.classList.toggle('cbc-emotes', settings.showEmotes);
+    const theme = effectiveTheme();
+    for (const t of ['midnight', 'ocean', 'graphite', 'light']) root.classList.toggle('cbc-theme-' + t, theme === t);
+    root.classList.toggle('cbc-notips', settings.hideTips === true);
+    root.classList.toggle('cbc-dmstyle', settings.dmStyle !== false);
+    root.classList.toggle('cbc-roomstyle', settings.roomStyle !== false);
+    root.classList.toggle('cbc-nochatimg', settings.hideChatImages !== false);
+    root.classList.toggle('cbc-nonotices', settings.hideNotices === true);
+    root.classList.toggle('cbc-roomfilter', settings.roomFilter === true);
+    root.style.setProperty('--cbc-chat-font', (Number(settings.chatFont) || 15) + 'px');
+    const wasApp = root.classList.contains('cbc-app');
+    const wasMsgs = root.classList.contains('cbc-msgs');
+    const skip = fellBack === location.pathname + location.search;
+    root.classList.toggle('cbc-app', !!(!skip && settings.appMode && roomName() && findPanel()));
+    root.classList.toggle('cbc-msgs', !!(!skip && settings.msgMode && isMessagesPath() && document.getElementById('messaging-container')));
+    const isApp = root.classList.contains('cbc-app');
+    const isMsgs = root.classList.contains('cbc-msgs');
+    root.classList.toggle('cbc-dm-user', isMsgs && !!msgUser());
+    // Our own DM screen in a conversation (unless it failed to load, or it's switched off)
+    const customDm = isMsgs && !!msgUser() && settings.customDm !== false && !(dm.failed && dm.user === msgUser());
+    root.classList.toggle('cbc-customdm', customDm);
+    if (customDm) { if (dm.user !== msgUser() || !dm.timer) openDmScreen(msgUser()); } else if (dm.timer || dm.siteWatch) closeDmScreen();
+    // The inbox page shows our DMs tab instead of the site's inbox
+    if (isMsgs && !msgUser() && settings.customDm !== false && settings.followingHome && document.body) { setTimeout(() => { if (isMessagesPath() && !msgUser()) goHome('dms', { replace: true }); }, 0); }
+    // The site sizes its message lists with JavaScript; tell it the layout changed.
+    if (wasApp !== isApp || wasMsgs !== isMsgs) setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
+    if ((isApp && !wasApp) || (isMsgs && !wasMsgs)) setTimeout(checkNotBlank, 2500);
+    const home = !!(settings.followingHome && isHomePath());
+    root.classList.toggle('cbc-forms', /^\/(tipping|accounts|auth|supporter|billing|security)\//.test(location.pathname));
+    if (isCollectionPath()) setupCollection();
+    else if (root.classList.contains('cbc-coll')) { root.classList.remove('cbc-coll'); const c = document.getElementById('cbc-coll'); if (c) c.remove(); }
+    if (isLoginPath()) setupLogin();
+    else if (isPlainPath() || isErrorPage()) setupPlainPage();
+    else if (root.classList.contains('cbc-login')) { root.classList.remove('cbc-login'); const c = document.getElementById('cbc-login'); if (c) c.remove(); }
+    applyIcons();
+    checkAgeGate();
+    if (!home && settingsEl && settingsEl.classList.contains('cbc-in-tab')) closeSettings(true);
+    if (home !== root.classList.contains('cbc-home')) {
+      root.classList.toggle('cbc-home', home);
+      if (home) showFollowing();
+    }
+    const wasWatch = root.classList.contains('cbc-watch');
+    if (!videoOn() && !audioOn()) document.querySelectorAll('video').forEach(silence);
+    root.classList.toggle('cbc-listening', audioOn() && !videoOn());
+    if (audioOn() && !videoOn()) startListening();
+    placeVideo();
+    if (wasWatch !== root.classList.contains('cbc-watch')) setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
+    applyTitle();
+    refreshBar();
+    const ours = ['cbc-home', 'cbc-app', 'cbc-msgs'].some((c) => root.classList.contains(c));
+    if (ours && !timing.view) timing.view = Math.round(performance.now());
+    setPhoneViewport(ours || root.classList.contains('cbc-cloak'));
+    if (ours) setTimeout(uncloak, 150); // let our view paint first
+  }
+
+  // Turning video and pictures back on always asks first; hiding them is instant.
+  function setPrivacy(hide, onCancel) {
+    if (hide) { updateSettings({ privacy: true }); return; }
+    confirmDialog('Show video?', 'Video, sound and pictures will be visible on your screen. Make sure nobody around can see it.', 'Show video',
+      () => { updateSettings({ privacy: false }); renderSettings(); }, onCancel);
+  }
+
+  // From a conversation: confirm, then open their room with the video showing.
+  function watchRoom(name) {
+    if (!name) return;
+    confirmDialog(`Watch ${showName(name)}?`, 'Their room opens with video, sound and pictures visible. Make sure nobody around can see it.', 'Watch',
+      () => { setWatching(name); goApp(`/${name}/`); });
+  }
+
+  // Top-bar button in a room: show the video just for this room (asks first), or hide it again.
+  // ---------- Listen (audio only) ----------
+  function roomVideoEl() {
+    const phone = document.getElementById('mobile-room-root');
+    const scope = phone || document.querySelector('[data-testid="video-container"]') || document;
+    const vids = [...scope.querySelectorAll('video')];
+    return vids.find((v) => v.offsetParent !== null || v.currentSrc) || vids[0] || null;
+  }
+  // fromTap: called from a tap, when the browser allows sound to start.
+  function startListening(fromTap) {
+    const v = roomVideoEl();
+    if (!v) return;
+    try {
+      v.muted = false; v.volume = 1;
+      const p = v.play();
+      if (p && p.catch) p.then(() => root.classList.remove('cbc-needsound')).catch(() => { if (audioOn()) root.classList.add('cbc-needsound'); });
+      if (fromTap) root.classList.remove('cbc-needsound');
+    } catch (e) { root.classList.add('cbc-needsound'); }
+    // Lock screen / notification shows only "Chat", not the site.
+    try { if ('mediaSession' in navigator && typeof MediaMetadata !== 'undefined') navigator.mediaSession.metadata = new MediaMetadata({ title: 'Chat', artist: showName(roomName()) }); } catch (e) { /* ignore */ }
+  }
+  function toggleListen() {
+    const room = roomName();
+    if (!room) return;
+    if (audioOn() && !videoOn()) {
+      setListening('');
+      root.classList.remove('cbc-needsound');
+      applyMode();
+      toast('Sound off.');
+      return;
+    }
+    if (videoOn()) { setWatching(''); if (!settings.privacy) updateSettings({ privacy: true }); }
+    setListening(room);
+    applyMode();
+    startListening(true);
+    toast('Listening: sound on, video hidden. Tap 🎧 to stop.');
+  }
+
+  function toggleRoomVideo() {
+    const room = roomName();
+    if (videoOn()) {
+      if (!settings.privacy) updateSettings({ privacy: true });
+      setWatching('');
+      applyMode();
+      return;
+    }
+    confirmDialog('Show video?', 'Video, sound and pictures will be visible in this room until you leave it. Make sure nobody around can see it.', 'Show video',
+      () => { setListening(''); setWatching(room); applyMode(); });
+  }
+
+  // Pins the room's video box on top of the chat while video is on.
+  function placeVideo() {
+    const watch = root.classList.contains('cbc-app') && videoOn();
+    const started = watch && !root.classList.contains('cbc-watch');
+    root.classList.toggle('cbc-watch', watch);
+    if (!watch) return;
+    const phoneRoom = document.getElementById('mobile-room-root');
+    let box = phoneRoom ? phoneRoom.querySelector('[data-testid="video-container"]') || phoneRoom : document.querySelector('[data-cbc-video]');
+    if (!box) {
+      const videos = [...document.querySelectorAll('video')];
+      const v = videos.find((x) => x.offsetParent !== null) || videos[0];
+      box = document.querySelector('[data-testid="video-container"]') || (v && (v.closest('.video-js') || v.parentElement)) || document.getElementById('player');
+      if (box && !phoneRoom) box.setAttribute('data-cbc-video', '');
+    }
+    // Start the room's own video once (sound on if the browser allows); after that, leave the
+    // player alone so muting or volume you set in it sticks.
+    const v = box && (box.matches('video') ? box : box.querySelector('video'));
+    if (started && v) {
+      try { v.muted = false; v.volume = 1; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  // Auto theme: Light when the phone is in light mode, Midnight when it's in dark mode.
+  function effectiveTheme() {
+    const t = settings.theme || 'midnight';
+    if (t !== 'auto') return t;
+    return window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'midnight';
+  }
+
+  async function updateSettings(patch) {
+    settings = { ...settings, ...patch };
+    await store.set('settings', settings);
+    applyMode();
+    renderFollowing();
+  }
+
+  // ---------- Following screen ----------
+  const following = { online: [], offline: [], loaded: false, loading: false, error: '', at: 0, note: '', debug: {} };
+  let homeEl = null;
+  let homeQuery = '';
+
+  const STATUS = { public: 'Live', private: 'In a private show', group: 'In a group show', away: 'Away', hidden: 'Hidden show', password: 'Password protected' };
+  const viewersText = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n)) + ' watching';
+
+  // Returns only rooms the site marks as followed. If the site ignored the "followed" filter
+  // (for example because the request went out without your login), `unfiltered` is true.
+  async function fetchRooms(params, viaGM) {
+    const url = (offset) => `/api/ts/roomlist/room-list/?${params}&limit=90&offset=${offset}`;
+    // The first page says how many there are; the rest are fetched all at once.
+    const first = await getJSON(url(0), { viaGM });
+    const total = first.total_count || 0;
+    const isUnfiltered = (page) => (page || []).some((r) => r.is_following === false);
+    const offsets = [];
+    for (let o = 90; o < Math.min(total, 1800); o += 90) offsets.push(o);
+    // If the site ignored the "followed" filter, don't crawl its whole room list: 5 pages max.
+    const todo = isUnfiltered(first.rooms) ? offsets.slice(0, 4) : offsets;
+    // At most 5 requests at a time. If any page fails, the whole load fails and the previous
+    // list stays (otherwise people on the missing page would look offline, then "newly online").
+    const rest = new Array(todo.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(5, todo.length) }, async () => {
+      while (next < todo.length) { const i = next++; rest[i] = await getJSON(url(todo[i]), { viaGM }); }
+    }));
+    const pages = [first, ...rest].map((d) => d.rooms || []);
+    const unfiltered = pages.some(isUnfiltered);
+    const rooms = pages.flat().filter((r) => r.is_following !== false);
+    const seenNames = new Set();
+    const list = rooms.map((r) => ({
+      name: String(r.username || r.room || ''),
+      status: String(r.current_show || r.label || '').toLowerCase(),
+      viewers: Number(r.num_users ?? r.viewers ?? 0) || 0,
+    })).filter((r) => isUsername(r.name) && !seenNames.has(r.name.toLowerCase()) && seenNames.add(r.name.toLowerCase()));
+    return { list, unfiltered, total };
+  }
+
+  // Which way of loading worked last time ('page' or 'manager'); tried first next time.
+  let loadVia = 'page';
+  function setBusy() {
+    const btn = document.getElementById('cbc-refresh');
+    if (btn) btn.classList.toggle('cbc-spin', following.loading || dms.loading);
+  }
+
+  async function loadFollowing(force) {
+    if (following.loading || (!force && following.loaded && Date.now() - following.at < 60000)) return;
+    following.loading = true;
+    setBusy();
+    if (!following.loaded) renderFollowing();
+    try {
+      const both = (viaGM) => Promise.all([fetchRooms('follow=true', viaGM), fetchRooms('follow=true&offline=true', viaGM)]);
+      const session = checkSession(); // runs alongside the lists instead of before them
+      let via = loadVia;
+      let on;
+      let off;
+      try { [on, off] = await both(via === 'manager'); } catch (e) { if (via !== 'manager') throw e; via = 'page'; [on, off] = await both(false); }
+      if ((on.unfiltered || off.unfiltered) && via !== 'manager') {
+        try { [on, off] = await both(true); via = 'manager'; } catch (e) { /* keep the filtered first answer */ }
+      }
+      await session;
+      if (account.auth === false) throw new Error('login');
+      if (via !== loadVia) { loadVia = via; store.set('loadVia', via); }
+      const onlineNames = new Set(on.list.map((r) => r.name.toLowerCase()));
+      checkOnlineAlerts(on.list.map((r) => r.name));
+      following.online = on.list;
+      following.offline = off.list.filter((r) => !onlineNames.has(r.name.toLowerCase()));
+      following.note = on.unfiltered || off.unfiltered
+        ? "The site didn't filter this list to people you follow, so only rooms it marks as followed are shown. Tell me if anyone's missing." : '';
+      following.debug = { via, onlineTotal: on.total, offlineTotal: off.total, online: following.online.length, offline: following.offline.length, unfiltered: on.unfiltered || off.unfiltered };
+      following.error = '';
+      following.loaded = true;
+      following.at = Date.now();
+      store.set('cache:following', { user: account.name, online: following.online, offline: following.offline, note: following.note, at: following.at });
+    } catch (e) {
+      const loggedOut = e.message === 'login' || e.status === 401 || e.status === 403;
+      following.error = loggedOut ? 'login' : "Couldn't load your list. Check your connection and tap ⟳.";
+      if (loggedOut) following.loaded = false;
+      following.debug = { error: String(e.message || e) };
+    }
+    following.loading = false;
+    setBusy();
+    renderFollowing();
+  }
+
+  function personRow(r, online) {
+    const nick = nicks[r.name.toLowerCase()];
+    const sub = [nick ? r.name : null, online ? (STATUS[r.status] || 'Online') + (r.status === 'public' && r.viewers ? ' · ' + viewersText(r.viewers) : '') : null]
+      .filter(Boolean).join(' · ');
+    return el('div', { style: 'display:flex; align-items:center' },
+      el('button', { class: 'cbc-person' + (online ? '' : ' cbc-off'), onclick: () => personChoices(r.name, online) },
+        avatar(r.name, true),
+        el('span', { class: 'cbc-info' }, el('div', { class: 'cbc-name' }, nick || r.name), sub ? el('div', { class: 'cbc-sub' }, sub) : null)),
+      el('button', { class: 'cbc-more', title: 'More', onclick: () => moreMenu(r.name) }, '⋯'));
+  }
+
+  function renderAccountLine() {
+    if (!homeEl) return;
+    const line = homeEl.querySelector('.cbc-acct');
+    line.textContent = '';
+    if (account.auth) {
+      line.append(avatar(account.name || '?'), el('span', { class: 'cbc-grow' }, account.name ? [el('span', { class: 'cbc-acct-dot', style: `background:${accountColor(account.name)}` }), 'Logged in as ', el('b', {}, showName(account.name))] : 'Logged in'),
+        el('button', { class: 'cbc-btn', onclick: accountMenu }, 'Switch'),
+        el('button', { class: 'cbc-btn', onclick: logout }, 'Log out'));
+      line.firstChild.style.cssText += 'width:28px;height:28px;font-size:13px';
+    } else if (account.auth === false) {
+      line.append(el('span', { class: 'cbc-grow' }, 'Not logged in'), el('button', { class: 'cbc-btn cbc-acc', onclick: login }, 'Log in'));
+    }
+  }
+
+  // ---------- account switcher ----------
+  // Remembers which accounts you use (names and a colour only; never passwords). Switching logs you
+  // out and opens Chaturbate's login page with the other username filled in.
+  const ACCOUNT_COLORS = ['#7c5cff', '#14a8c9', '#f5c542', '#2ecc71', '#ff6b6b', '#ff8fd2'];
+  let accounts = []; // [{ name, color }]
+  const accountColor = (n) => (accounts.find((a) => a.name.toLowerCase() === String(n).toLowerCase()) || {}).color || 'var(--cbc-dim)';
+  async function rememberAccount(n) {
+    if (!n || accounts.some((a) => a.name.toLowerCase() === n.toLowerCase())) return;
+    accounts.push({ name: n, color: ACCOUNT_COLORS[accounts.length % ACCOUNT_COLORS.length] });
+    await store.set('accounts', accounts);
+  }
+  function switchAccount(to) {
+    try { sessionStorage.setItem('cbc:switchTo', to || ''); } catch (e) { /* ignore */ }
+    if (!account.auth) { go('/auth/login/?next=/followed-cams/'); return; }
+    forgetLists();
+    const token = getCookie('csrftoken');
+    if (!token) { go('/auth/logout/'); return; }
+    const form = el('form', { method: 'post', action: '/auth/logout/', style: 'display:none' }, el('input', { type: 'hidden', name: 'csrfmiddlewaretoken', value: token }));
+    document.body.append(form); form.submit();
+  }
+  function accountMenu() {
+    const close = () => wrap.remove();
+    const current = (account.name || '').toLowerCase();
+    const rows = accounts.map((a) => {
+      const isCur = a.name.toLowerCase() === current;
+      return el('button', { class: 'cbc-btn', onclick: () => { if (isCur) { close(); return; } close();
+        confirmDialog(`Switch to ${showName(a.name)}?`, "You'll be logged out of this account and taken to the login page with that username filled in. Just enter the password.", 'Switch', () => switchAccount(a.name)); } },
+        el('span', { class: 'cbc-acct-dot', style: `background:${a.color}` }), showName(a.name), el('small', {}, isCur ? 'Using now ✓' : 'Tap to switch'));
+    });
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      el('div', { id: 'cbc-dialog' }, el('h3', {}, 'Accounts'),
+        el('div', { class: 'cbc-choices' }, rows,
+          el('button', { class: 'cbc-btn', onclick: () => { close(); confirmDialog('Add another account?', "You'll be logged out and taken to the login page.", 'Continue', () => switchAccount('')); } }, '＋ Add another account', el('small', {}, 'Log in with a different account')),
+          el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
+    openDialog(wrap);
+  }
+  // ---------- discreet login page ----------
+  // The site's real login form (so passwords, "keep me logged in", password managers and the robot
+  // check all work as normal) moved into our own plain card. Nothing of the site's page is shown.
+  const isLoginPath = () => settings.discreetLogin !== false && /^\/auth\/login\/?$/.test(location.pathname);
+  let loginTries = 0;
+  function setupLogin() {
+    if (document.getElementById('cbc-login') || !document.body) return;
+    const form = document.querySelector('form[action*="/auth/login"]');
+    const user = form && form.querySelector('#id_username, input[name="username"]');
+    if (!form || !user) {
+      // The form can appear a little after the page; give up after ~8s and show the site's page.
+      if (++loginTries < 32) setTimeout(() => { if (isLoginPath()) setupLogin(); }, 250);
+      else { root.classList.remove('cbc-login'); uncloak(); }
+      return;
+    }
+    // Plain wording, no site name
+    form.querySelectorAll('label').forEach((l) => {
+      const f = l.htmlFor;
+      if (f === 'id_username') l.textContent = 'Username';
+      else if (f === 'id_password') l.textContent = 'Password';
+      else if (f === 'id_rememberme') l.textContent = 'Keep me signed in';
+    });
+    const remember = form.querySelector('#id_rememberme');
+    if (remember) { const row = remember.closest('tr, .field-wrapper'); if (row) row.classList.add('cbc-lremember'); }
+    const submit = form.querySelector('[type="submit"], button.login-button, [data-testid="login-button"]');
+    if (submit) { if (submit.tagName === 'INPUT') submit.value = 'Sign in'; else submit.textContent = 'Sign in'; }
+    const pass = form.querySelector('#id_password, input[type="password"]');
+    if (pass) pass.setAttribute('autocomplete', 'current-password');
+    // Errors the page shows outside the form (rare) are copied into the card.
+    const outsideErrors = [...document.querySelectorAll('.errorlist li, .error_msg, .errornote')]
+      .filter((e) => !form.contains(e)).map((e) => e.textContent.trim()).filter(Boolean);
+    const reset = document.querySelector('a[href*="password_reset"]');
+    const pickAccount = (name) => {
+      user.value = name;
+      user.dispatchEvent(new Event('input', { bubbles: true }));
+      user.dispatchEvent(new Event('change', { bubbles: true }));
+      (pass || user).focus();
+    };
+    const card = el('div', { id: 'cbc-login' },
+      el('div', { class: 'cbc-lcard' },
+        el('div', { class: 'cbc-llogo', 'aria-hidden': 'true' }, '💬'),
+        el('h1', {}, 'Sign in'),
+        el('p', { class: 'cbc-lsub' }, 'to continue to Chat'),
+        accounts.length ? el('div', { class: 'cbc-laccts' }, accounts.map((a) =>
+          el('button', { type: 'button', onclick: () => pickAccount(a.name) }, el('span', { class: 'cbc-acct-dot', style: `background:${a.color}` }), showName(a.name)))) : null,
+        [...new Set(outsideErrors)].slice(0, 3).map((t) => el('div', { class: 'cbc-lerr' }, t)),
+        form,
+        el('div', { class: 'cbc-llinks' }, el('a', { href: reset ? reset.href : '/auth/password_reset/' }, 'Forgot password?')),
+        el('p', { class: 'cbc-lnote' }, 'Your password goes straight to the site. This app never saves it.')));
+    document.body.append(card);
+    root.classList.add('cbc-login');
+    uncloak();
+  }
+
+  // ---------- plain pages: password reset, signed out, page not found ----------
+  const isPlainPath = () => settings.discreetLogin !== false && /^\/auth\/(?!login)/.test(location.pathname);
+  let siteTitle = '';
+  function isErrorPage() {
+    if (!/^(\(\d+\) )?(Chat|Messages)( · .*)?$/.test(document.title)) siteTitle = document.title;
+    if (settings.discreetLogin === false || !document.body || document.readyState === 'loading') return false;
+    if (['cbc-home', 'cbc-app', 'cbc-msgs'].some((c) => root.classList.contains(c))) return false;
+    // The site's "not found" page keeps a normal title; its heading says HTTP 404.
+    const heading = document.querySelector('#base_content_block > h1, .content > h1, main h1');
+    return /\b(404|500|page not found|not found|server error)\b/i.test(siteTitle) || !!(heading && /\bHTTP (404|500)\b|page not found/i.test(heading.textContent));
+  }
+  function setupPlainPage() {
+    if (document.getElementById('cbc-login') || !document.body) return;
+    const p = location.pathname;
+    const error = !isPlainPath();
+    const clean = (t) => String(t || '').replace(/chaturbate(\.com)?/gi, 'the site').replace(/\s+/g, ' ').trim();
+    const form = error ? null : [...document.querySelectorAll('form')].find((f) => !/set_language|search/.test(f.getAttribute('action') || '')
+      && !f.closest('header, #header, [id*="header" i], [class*="Header"]') && f.querySelector('input:not([type="hidden"]), button, [type="submit"]'));
+    const scope = (form && form.closest('.content_body, .content, main, #main')) || document.querySelector('.content_body, main, #main, .content');
+    const heading = scope && scope.querySelector('h1, h2');
+    const fallback = error ? (/500|server error/i.test(siteTitle) ? 'Something went wrong' : 'Page not found')
+      : /logout/.test(p) ? 'Signed out' : /done|complete/.test(p) ? 'Check your email' : /password_change/.test(p) ? 'Change password' : /reset/.test(p) ? 'Reset password' : 'Chat';
+    let title = clean(heading && heading.textContent);
+    if (error || !title || /the site/i.test(title) || title.length > 60) title = fallback;
+    const paras = error ? ["This page isn't available. The link may be wrong, or the room no longer exists."]
+      : scope ? [...scope.querySelectorAll('p')].filter((x) => !(form && form.contains(x)) && !x.closest('header, footer, nav'))
+        .map((x) => clean(x.textContent)).filter((t) => t && t.length < 300).slice(0, 3) : [];
+    if (form) {
+      form.querySelectorAll('label').forEach((l) => { if (!l.querySelector('input, select, textarea')) l.textContent = clean(l.textContent).replace(/:\s*$/, ''); });
+      form.querySelectorAll('[type="submit"], button').forEach((b) => { if (b.tagName === 'INPUT') b.value = clean(b.value); else if (!b.children.length) b.textContent = clean(b.textContent); });
+    }
+    const signedOut = /logout/.test(p) && !form;
+    const card = el('div', { id: 'cbc-login' },
+      el('div', { class: 'cbc-lcard' },
+        el('div', { class: 'cbc-llogo', 'aria-hidden': 'true' }, error ? '🧭' : '💬'),
+        el('h1', {}, title),
+        paras.map((t) => el('p', { class: 'cbc-lsub' }, t)),
+        form,
+        signedOut ? el('a', { class: 'cbc-lbtn', href: '/auth/login/' }, 'Sign in') : null,
+        el('div', { class: 'cbc-llinks' }, el('a', { href: '/followed-cams/' }, 'Back to Chat'))));
+    document.body.append(card);
+    root.classList.add('cbc-login');
+    uncloak();
+  }
+
+  // ---------- My Collection (purchased photos, videos and recorded shows) ----------
+  // A plain list in our design: who, what kind, how long and when. No pictures, and titles only
+  // when you tap "Show titles". Opening one asks first, then shows that item with pictures on.
+  const isCollectionPath = () => settings.discreetLogin !== false && /^\/my_collection\/(photo_videos|private_shows)\/?$/.test(location.pathname) && !/[?&]cbc=site/.test(location.search);
+  let collTitles = false;
+  let collTries = 0;
+  function readCollection() {
+    const table = document.getElementById('my_collection_list');
+    if (!table) return null;
+    const isDate = (t) => /\b(19|20)\d\d\b/.test(t) && /\d:\d\d/.test(t);
+    return [...table.querySelectorAll('tr.row[id^="purchase_"]')].filter((r) => r.style.display !== 'none').map((r) => {
+      const nameEl = r.querySelector('a.username, .username a, [data-testid="username"]');
+      const links = [...r.querySelectorAll('a[href]')].filter((a) => !/javascript:/.test(a.getAttribute('href')) && a !== nameEl);
+      const titleEl = r.querySelector('[data-testid="title"], .preview_link_container a, .title_cell a.user_upload_preview') || links.find((a) => !a.querySelector('img') && a.textContent.trim());
+      const href = (titleEl || links[0] || {}).href || '';
+      const bits = [...r.querySelectorAll('.date_cell, .points, [data-testid="length"], [data-testid="purchase-date"]')].map((e) => e.textContent.trim()).filter(Boolean);
+      const date = bits.find(isDate) || '';
+      const size = bits.find((t) => !isDate(t)) || '';
+      const video = /minute|second|hour|video/i.test(size) || !!r.querySelector('img[src*="video"]') || /private_shows/.test(location.pathname);
+      return { name: nameEl ? nameEl.textContent.trim() : '', title: titleEl ? titleEl.textContent.trim() : '', href, date: date.replace(/\s+\d{1,2}:\d\d\s*[AP]M$/i, ''), size, video };
+    }).filter((x) => x.href);
+  }
+  function setupCollection(force) {
+    const old = document.getElementById('cbc-coll');
+    if ((old && !force) || !document.body) return;
+    const items = readCollection();
+    if (!items) {
+      if (++collTries < 32) setTimeout(() => { if (isCollectionPath()) setupCollection(); }, 250);
+      else { root.classList.remove('cbc-coll'); uncloak(); }
+      return;
+    }
+    const shows = /private_shows/.test(location.pathname);
+    const q = new URLSearchParams(location.search).get('search_term') || '';
+    const open = (it) => confirmDialog(it.video ? 'Play this video?' : 'Open these photos?', 'Pictures and video will be visible on your screen. Make sure nobody around can see it.', 'Open', () => {
+      const u = new URL(it.href, location.href);
+      if (u.origin !== location.origin) return;
+      try { sessionStorage.setItem('cbc:showMedia', u.pathname); } catch (e) { /* ignore */ }
+      go(u.pathname + u.search);
+    });
+    const search = el('input', { type: 'search', name: 'search_term', value: q, placeholder: 'Search by name or title', autocomplete: 'off' });
+    const page = el('div', { id: 'cbc-coll' }, el('div', { class: 'cbc-cwrap' },
+      el('div', { class: 'cbc-chead' },
+        el('button', { onclick: () => go('/followed-cams/') }, '‹ Chat'),
+        el('h1', {}, 'Collection'),
+        el('button', { onclick: () => { collTitles = !collTitles; setupCollection(true); } }, collTitles ? 'Hide titles' : 'Show titles')),
+      el('div', { class: 'cbc-ctabs' },
+        el('a', { href: '/my_collection/photo_videos/', class: shows ? '' : 'cbc-on' }, 'Photos & videos'),
+        el('a', { href: '/my_collection/private_shows/', class: shows ? 'cbc-on' : '' }, 'Recorded shows')),
+      el('form', { method: 'get', action: location.pathname }, search, el('button', { type: 'submit', class: 'cbc-btn' }, 'Search')),
+      items.length ? items.map((it) => el('button', { class: 'cbc-crow', onclick: () => open(it) },
+        el('span', { class: 'cbc-cicon', 'aria-hidden': 'true' }, it.video ? '🎬' : '🖼'),
+        el('span', { style: 'flex:1; min-width:0' },
+          el('div', { class: 'cbc-cname' }, it.name ? showName(it.name) : (it.video ? 'Video' : 'Photos')),
+          el('div', { class: 'cbc-csub' }, [it.video ? 'Video' : 'Photos', it.size, it.date].filter(Boolean).join(' · ')),
+          collTitles && it.title ? el('div', { class: 'cbc-ctitle' }, it.title) : null)))
+        : el('div', { class: 'cbc-cnote' }, q ? 'Nothing matches that search.' : 'Nothing here yet.'),
+      el('div', { class: 'cbc-cnote' }, 'To remove items, ', el('a', { href: location.pathname + '?cbc=site' }, 'open the normal page'), ' (pictures stay hidden).')));
+    if (old) old.replaceWith(page); else document.body.append(page);
+    root.classList.add('cbc-coll');
+    uncloak();
+  }
+
+  // ---------- the site's 18+ question ----------
+  // Asked in our own plain dialog; your tap answers the site's real question.
+  let gateAsked = false;
+  function checkAgeGate() {
+    if (gateAsked || !document.body) return;
+    const gate = document.querySelector('#entrance_terms_overlay, #entrance_terms, [data-testid*="entrance" i], [class*="EntranceTerms"], [id*="entrance_terms"]');
+    // Our screens hide the site's page, so also go by what the site set ("visibility: visible").
+    if (!gate || !(gate.style.visibility === 'visible' || (gate.getClientRects().length && gate.style.visibility !== 'hidden'))) return;
+    const label = (b) => `${b.textContent} ${b.value || ''} ${b.id || ''} ${b.getAttribute('data-testid') || ''}`;
+    const agree = [...gate.querySelectorAll('#close_entrance_terms, [data-testid*="agree" i], button, a, input[type="submit"], input[type="button"]')]
+      .find((b) => /agree|18|enter|continue|accept|yes/i.test(label(b)) && !/exit|leave|\bno\b|decline|under/i.test(`${b.textContent} ${b.value || ''}`));
+    if (!agree) return;
+    gateAsked = true;
+    gate.classList.add('cbc-gate');
+    confirmDialog('Before you continue', 'This site is for adults only. Confirm you are 18 or older.', "I'm 18 or older",
+      () => { gate.classList.remove('cbc-gate'); agree.click(); },
+      () => { gateAsked = false; }); // asked again next time
+  }
+
+  // ---------- discreet tab and home-screen icon ----------
+  // A chat bubble instead of the site's logo in the tab, and "Chat" with the same icon when you
+  // add it to your home screen. Follows the "Discreet tab title" setting.
+  const ICON_COLORS = { midnight: ['#7c5cff', '#b45cff'], ocean: ['#14a8c9', '#3a7bff'], graphite: ['#0a84ff', '#0a84ff'], light: ['#5b5bf0', '#8a5cf6'] };
+  const siteIcons = [];
+  let iconKey = '';
+  function applyIcons() {
+    const head = document.head;
+    if (!head) return;
+    const on = settings.safeTitle !== false;
+    if (on) {
+      head.querySelectorAll('link[rel~="icon"], link[rel^="apple-touch-icon"], link[rel="manifest"], link[rel="mask-icon"], meta[name="theme-color"], meta[name="apple-mobile-web-app-title"], meta[name="application-name"]')
+        .forEach((n) => { if (n.hasAttribute('data-cbc-icon')) return; siteIcons.push(n); n.remove(); });
+    }
+    const key = on ? effectiveTheme() : '';
+    if (key === iconKey) return;
+    iconKey = key;
+    head.querySelectorAll('[data-cbc-icon]').forEach((n) => n.remove());
+    if (!on) { siteIcons.splice(0).forEach((n) => head.append(n)); return; }
+    const [a, b] = ICON_COLORS[key] || ICON_COLORS.midnight;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs>`
+      + '<rect width="64" height="64" rx="15" fill="url(#g)"/><path d="M19 18h26a7 7 0 0 1 7 7v12a7 7 0 0 1-7 7H31l-9 7v-7h-3a7 7 0 0 1-7-7V25a7 7 0 0 1 7-7z" fill="#fff"/></svg>';
+    const svgUrl = 'data:image/svg+xml,' + encodeURIComponent(svg);
+    const bg = getComputedStyle(root).getPropertyValue('--cbc-bg').trim() || '#0f1020';
+    head.append(el('link', { rel: 'icon', type: 'image/svg+xml', href: svgUrl, 'data-cbc-icon': '' }),
+      el('meta', { name: 'theme-color', content: bg, 'data-cbc-icon': '' }),
+      el('meta', { name: 'apple-mobile-web-app-title', content: 'Chat', 'data-cbc-icon': '' }),
+      el('meta', { name: 'application-name', content: 'Chat', 'data-cbc-icon': '' }));
+    // Home screens want a picture, not a drawing: make one from the same icon.
+    const img = new Image();
+    img.onload = () => {
+      if (iconKey !== key) return;
+      const c = document.createElement('canvas');
+      c.width = c.height = 192;
+      let png = '';
+      try { c.getContext('2d').drawImage(img, 0, 0, 192, 192); png = c.toDataURL('image/png'); } catch (e) { return; }
+      const manifest = { name: 'Chat', short_name: 'Chat', start_url: location.origin + '/followed-cams/', scope: location.origin + '/', display: 'standalone',
+        background_color: bg, theme_color: bg, icons: [{ src: png, sizes: '192x192', type: 'image/png' }] };
+      head.append(el('link', { rel: 'apple-touch-icon', href: png, 'data-cbc-icon': '' }),
+        el('link', { rel: 'icon', type: 'image/png', sizes: '192x192', href: png, 'data-cbc-icon': '' }),
+        el('link', { rel: 'manifest', href: 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest)), 'data-cbc-icon': '' }));
+    };
+    img.src = svgUrl;
+  }
+
+  // ---------- hide in the app switcher ----------
+  // The moment you leave (home button, recent apps, another tab) the screen goes blank, so the
+  // preview of the app shows nothing. It comes back as soon as you return.
+  function setAway(on) { root.classList.toggle('cbc-away', !!on && settings.hideOnLeave !== false); }
+  function setupAway() {
+    document.addEventListener('visibilitychange', () => { if (document.hidden) setAway(true); else setAway(false); });
+    window.addEventListener('pagehide', () => setAway(true));
+    window.addEventListener('pageshow', () => setAway(false));
+    // Phones: blank it as soon as the browser loses focus, before the app switcher takes its picture.
+    if (window.matchMedia && matchMedia('(pointer:coarse)').matches) {
+      window.addEventListener('blur', () => setTimeout(() => {
+        const a = document.activeElement;
+        if (!document.hasFocus() && !(a && a.tagName === 'IFRAME')) setAway(true);
+      }, 0));
+      window.addEventListener('focus', () => setAway(false));
+    }
+  }
+
+  // After a switch: on the logged-out page go to login; on the login page fill in the username.
+  function continueSwitch() {
+    let to = null;
+    try { to = sessionStorage.getItem('cbc:switchTo'); } catch (e) { return; }
+    if (to === null) return;
+    if (/^\/auth\/login/.test(location.pathname)) {
+      try { sessionStorage.removeItem('cbc:switchTo'); } catch (e) { /* ignore */ }
+      const tryFill = (n = 0) => {
+        const user = document.querySelector('input[name="username"], #id_username, input[autocomplete="username"]');
+        if (!user) { if (n < 20) setTimeout(() => tryFill(n + 1), 250); return; }
+        if (to) { user.value = to; user.dispatchEvent(new Event('input', { bubbles: true })); user.dispatchEvent(new Event('change', { bubbles: true })); }
+        const pass = document.querySelector('input[type="password"]');
+        (to && pass ? pass : user).focus();
+      };
+      tryFill();
+    } else if (account.auth === false) {
+      go('/auth/login/?next=/followed-cams/');
+    }
+  }
+
+  // ---------- DMs ----------
+  const dms = { threads: [], loaded: false, loading: false, error: '', at: 0 };
+
+  async function loadDms(force) {
+    if (dms.loading || (!force && dms.loaded && Date.now() - dms.at < 30000)) return;
+    dms.loading = true;
+    setBusy();
+    if (!dms.loaded) renderHome();
+    try {
+      const threads = [];
+      for (let offset = 0; offset < 300; offset += 50) {
+        const data = await getJSON(`/api/messaging/threads/?offset=${offset}&limit=50`);
+        const page = data.threads || [];
+        threads.push(...page);
+        if (page.length < 50) break;
+      }
+      const me = (account.name || '').toLowerCase();
+      const seenNames = new Set();
+      dms.threads = threads.map((t) => {
+        const other = t.other_user || {};
+        return {
+          name: String(other.username || other.user || ''),
+          text: String(t.m ?? ''),
+          unread: Number(t.num_unread) || 0,
+          time: (Number(t.created_at) || 0) * 1000,
+          fromMe: !!me && String(t.from_user || '').toLowerCase() === me,
+          media: !!t.has_media,
+          tip: t.tip_amount,
+        };
+      }).filter((t) => isUsername(t.name) && !seenNames.has(t.name.toLowerCase()) && seenNames.add(t.name.toLowerCase()))
+        .sort((a, b) => b.time - a.time);
+      dms.error = '';
+      dms.loaded = true;
+      dms.at = Date.now();
+      store.set('cache:dms', { user: account.name, threads: dms.threads, at: dms.at });
+    } catch (e) {
+      dms.error = e.status === 401 || e.status === 403 ? 'login' : "Couldn't load your messages. Check your connection and tap ⟳.";
+      if (dms.error === 'login') dms.loaded = false;
+    }
+    dms.loading = false;
+    applyTitle();
+    setBusy();
+    renderHome();
+  }
+
+  function timeLabel(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const now = new Date();
+    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (ms >= startOfDay) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (ms >= startOfDay - 86400000) return 'Yesterday';
+    if (ms >= startOfDay - 6 * 86400000) return d.toLocaleDateString([], { weekday: 'short' });
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  function dmRow(t) {
+    const nick = nicks[t.name.toLowerCase()];
+    const draft = (dm.drafts[t.name.toLowerCase()] || '').trim();
+    const preview = settings.hidePreviews ? (t.unread ? 'New message' : 'Message') : t.tip ? `Tip · ${t.tip} tokens${t.text ? ' · ' + t.text : ''}` : t.media && !t.text ? 'Photo or video' : plainText(t.text);
+    return el('div', { class: t.unread ? 'cbc-unread' : '', style: 'display:flex; align-items:center' },
+      el('button', { class: 'cbc-person', onclick: () => goApp(dmUrl(t.name)) },
+        avatar(t.name, following.online.some((r) => r.name.toLowerCase() === t.name.toLowerCase())),
+        el('span', { class: 'cbc-info' },
+          el('div', { style: 'display:flex; align-items:baseline' }, el('div', { class: 'cbc-name', style: 'flex:1' }, (nick || t.name) + (dmPref(t.name).muted ? ' 🔇' : '')), el('span', { class: 'cbc-time' }, timeLabel(t.time))),
+          el('div', { style: 'display:flex; align-items:center' },
+            el('div', { class: 'cbc-sub', style: 'flex:1' }, draft && !t.unread ? [el('span', { class: 'cbc-draft' }, 'Draft'), settings.hidePreviews ? '' : ': ' + draft]
+              : (t.fromMe ? 'You: ' : '') + (preview || '…')),
+            t.unread ? el('span', { class: 'cbc-badge' }, String(t.unread)) : null))),
+      el('button', { class: 'cbc-more', title: 'More', onclick: () => moreMenu(t.name) }, '⋯'));
+  }
+
+  function renderDmList(list, match) {
+    if (dms.error === 'login') {
+      list.append(el('div', { class: 'cbc-empty' }, 'Log in to see your messages.', el('br'), el('button', { class: 'cbc-btn cbc-acc', onclick: login }, 'Log in')));
+      return;
+    }
+    if (dms.error) list.append(el('div', { class: 'cbc-empty' }, dms.error));
+    if (!dms.loaded) {
+      if (!dms.error) list.append(el('div', { class: 'cbc-empty' }, 'Loading…'));
+      return;
+    }
+    const rows = dms.threads.filter(match);
+    if (!dms.threads.length) { list.append(el('div', { class: 'cbc-empty' }, 'No messages yet.')); return; }
+    if (!rows.length) { list.append(el('div', { class: 'cbc-empty' }, 'No matches.')); return; }
+    const active = rows.filter((t) => !isArchived(t));
+    const archived = rows.filter(isArchived);
+    const pinned = active.filter((t) => dmPref(t.name).pinnedAt).sort((a, b) => dmPref(b.name).pinnedAt - dmPref(a.name).pinnedAt);
+    const rest = active.filter((t) => !dmPref(t.name).pinnedAt);
+    const favDms = rest.filter((t) => isFav(t.name));
+    if (pinned.length) {
+      list.append(el('div', { class: 'cbc-sec' }, el('span', {}, `📌 Pinned · ${pinned.length}`)));
+      pinned.forEach((t) => list.append(dmRow(t)));
+    }
+    if (favDms.length) {
+      list.append(el('div', { class: 'cbc-sec' }, el('span', {}, `★ Favourites · ${favDms.length}`)));
+      favDms.forEach((t) => list.append(dmRow(t)));
+    }
+    if (pinned.length || favDms.length) list.append(el('div', { class: 'cbc-sec' }, el('span', {}, 'All messages')));
+    rest.filter((t) => !isFav(t.name)).forEach((t) => list.append(dmRow(t)));
+    if (archived.length) {
+      list.append(el('div', { class: 'cbc-sec', onclick: () => { showArchived = !showArchived; renderHome(); } },
+        el('span', {}, `Archived · ${archived.length}`), el('span', {}, showArchived ? 'Hide' : 'Show')));
+      if (showArchived) archived.forEach((t) => list.append(dmRow(t)));
+    }
+  }
+
+  // ---------- home: Following | DMs | Settings ----------
+  let homeTab = 'following';
+  let tabsEl = null;
+
+  function renderTabs() {
+    if (!tabsEl) return;
+    tabsEl.textContent = '';
+    const unread = dms.threads.reduce((n, t) => n + (t.unread ? 1 : 0), 0);
+    for (const [key, label] of [['following', 'Following'], ['dms', 'DMs'], ['settings', 'Settings']]) {
+      tabsEl.append(el('button', { class: homeTab === key ? 'cbc-on' : '', onclick: () => setTab(key) },
+        label, key === 'dms' && unread ? el('span', { class: 'cbc-badge' }, String(unread)) : null));
+    }
+  }
+
+  function setTab(key) {
+    homeTab = key;
+    if (key === 'settings') {
+      openSettings('main', undefined, true);
+    } else {
+      if (settingsEl) closeSettings(true);
+      if (settings.homeTab !== key) { settings.homeTab = key; store.set('settings', settings); }
+      if (key === 'dms') loadDms(false); else loadFollowing(false);
+      if (homeEl) homeEl.scrollTop = 0;
+    }
+    renderHome();
+    refreshBar();
+  }
+
+  function renderFollowingList(list, match) {
+    const byName = (a, b) => showName(a.name).localeCompare(showName(b.name), undefined, { sensitivity: 'base' });
+    const byViewers = (a, b) => b.viewers - a.viewers || byName(a, b);
+    if (following.error === 'login') {
+      list.append(el('div', { class: 'cbc-empty' }, 'Log in to see the people you follow.', el('br'),
+        el('button', { class: 'cbc-btn cbc-acc', onclick: login }, 'Log in')));
+      return;
+    }
+    if (following.error) list.append(el('div', { class: 'cbc-empty' }, following.error));
+    if (!following.loaded) {
+      if (!following.error) list.append(el('div', { class: 'cbc-empty' }, 'Loading…'));
+      return;
+    }
+    if (following.note) list.append(el('div', { class: 'cbc-warn' }, following.note));
+    const online = following.online.filter(match).sort(settings.followSort === 'viewers' ? byViewers : byName);
+    const offline = following.offline.filter(match).sort(byName);
+    if (!following.online.length && !following.offline.length) {
+      list.append(el('div', { class: 'cbc-empty' }, "You're not following anyone yet."));
+      return;
+    }
+    const favRows = [...online.filter((r) => isFav(r.name)).map((r) => [r, true]), ...offline.filter((r) => isFav(r.name)).map((r) => [r, false])];
+    if (favRows.length) {
+      list.append(el('div', { class: 'cbc-sec' }, el('span', {}, `★ Favourites · ${favRows.length}`)));
+      favRows.forEach(([r, on]) => list.append(personRow(r, on)));
+    }
+    list.append(el('div', { class: 'cbc-sec' }, el('span', {}, `Online · ${online.length}`)));
+    if (!online.length) list.append(el('div', { class: 'cbc-empty', style: 'padding:12px 16px; text-align:left' }, homeQuery.trim() ? 'No matches.' : 'Nobody you follow is online.'));
+    online.forEach((r) => list.append(personRow(r, true)));
+    list.append(el('div', { class: 'cbc-sec', onclick: () => updateSettings({ showOffline: !settings.showOffline }) },
+      el('span', {}, `Offline · ${offline.length}`), el('span', {}, settings.showOffline ? 'Hide' : 'Show')));
+    if (settings.showOffline) offline.forEach((r) => list.append(personRow(r, false)));
+  }
+
+  function renderHome() {
+    renderTabs();
+    if (!homeEl) return;
+    renderAccountLine();
+    const search = homeEl.querySelector('.cbc-search input');
+    search.placeholder = homeTab === 'dms' ? 'Search messages' : 'Search people you follow';
+    const chips = homeEl.querySelector('.cbc-filters');
+    chips.textContent = '';
+    const names = Object.keys(groups).sort();
+    if (Object.keys(favs).length || names.length) {
+      if (homeFilter !== 'all' && homeFilter !== 'fav' && !groups[homeFilter.slice(2)]) homeFilter = 'all';
+      for (const [key, label] of [['all', 'All'], ['fav', '★ Favourites'], ...names.map((g) => ['g:' + g, g])]) {
+        chips.append(el('button', { class: homeFilter === key ? 'cbc-on' : '', onclick: () => { homeFilter = key; renderHome(); } }, label));
+      }
+    }
+    const list = homeEl.querySelector('.cbc-list');
+    list.textContent = '';
+    const q = homeQuery.trim().toLowerCase();
+    const match = (r) => passesFilter(r.name) && !(homeTab === 'dms' && isBlocked(r.name)) && (!q || r.name.toLowerCase().includes(q) || (nicks[r.name.toLowerCase()] || '').toLowerCase().includes(q)
+      || (homeTab === 'dms' && (r.text || '').toLowerCase().includes(q)));
+    if (homeTab === 'dms') { renderDmList(list, match); renderDeepSearch(list, q); } else renderFollowingList(list, match);
+  }
+  // ---------- search inside all chats ----------
+  // The DMs search box matches names and last messages; this looks through each chat's recent history too.
+  const deep = { q: '', running: '', done: 0, total: 0, results: [], cache: new Map() };
+  async function searchAllChats(q) {
+    if (!q || deep.running === q) return;
+    Object.assign(deep, { q, running: q, done: 0, results: [] });
+    const threads = dms.threads.filter((t) => !isBlocked(t.name)).slice(0, 60);
+    deep.total = threads.length;
+    renderHome();
+    let next = 0;
+    const worker = async () => {
+      while (next < threads.length && deep.q === q) {
+        const t = threads[next++];
+        const key = t.name.toLowerCase();
+        let c = deep.cache.get(key);
+        if (!c || c.time !== t.time) {
+          try {
+            const data = await getJSON(`/api/messaging/history/${encodeURIComponent(t.name)}/`);
+            c = { time: t.time, msgs: (Array.isArray(data.messages) ? data.messages : []).map((raw) => ({ text: String(raw.m ?? raw.message ?? ''), time: (Number(raw.created_at) || 0) * 1000 })) };
+            deep.cache.set(key, c);
+          } catch (e) { c = { time: -1, msgs: [] }; }
+        }
+        if (deep.q !== q) return;
+        for (const m of c.msgs) if (m.text.toLowerCase().includes(q)) deep.results.push({ name: t.name, text: plainText(m.text), time: m.time });
+        deep.done++;
+        if (homeTab === 'dms' && (deep.done % 5 === 0 || deep.done === deep.total)) renderHome();
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    if (deep.running === q) { deep.running = ''; renderHome(); }
+  }
+  function renderDeepSearch(list, q) {
+    if (q.length < 2 || !dms.loaded || !dms.threads.length) return;
+    list.append(el('div', { class: 'cbc-sec' }, el('span', {}, 'Inside chats')));
+    if (deep.q !== q) {
+      list.append(el('div', { class: 'cbc-deep-status' }, el('button', { class: 'cbc-btn cbc-acc cbc-deep-go', onclick: () => searchAllChats(q) }, `Search all chats for “${q}”`)));
+      return;
+    }
+    const found = [...deep.results].sort((a, b) => b.time - a.time).slice(0, 60);
+    const online = (n) => following.online.some((r) => r.name.toLowerCase() === n.toLowerCase());
+    found.forEach((r) => {
+      const i = r.text.toLowerCase().indexOf(q);
+      const snip = (i > 30 ? '…' + r.text.slice(i - 25) : r.text).slice(0, 120);
+      list.append(el('div', { class: 'cbc-deep-hit', style: 'display:flex; align-items:center' },
+        el('button', { class: 'cbc-person', onclick: () => { try { sessionStorage.setItem('cbc:chatQuery', q); } catch (e) { /* ignore */ } goApp(dmUrl(r.name)); } },
+          avatar(r.name, online(r.name)),
+          el('span', { class: 'cbc-info' },
+            el('div', { style: 'display:flex; align-items:baseline' }, el('div', { class: 'cbc-name', style: 'flex:1' }, showName(r.name)), el('span', { class: 'cbc-time' }, timeLabel(r.time))),
+            el('div', { class: 'cbc-sub' }, snip)))));
+    });
+    list.append(el('div', { class: 'cbc-deep-status' }, deep.running === q ? `Searching… ${deep.done} of ${deep.total} chats`
+      : found.length ? `Found in ${new Set(found.map((r) => r.name)).size} chat${new Set(found.map((r) => r.name)).size === 1 ? '' : 's'} (recent messages of ${deep.total} chats).` : `Not found in the recent messages of ${deep.total} chats.`));
+  }
+
+  // Older callers (nicknames, settings) refresh the list through this name.
+  const renderFollowing = () => renderHome();
+
+  function showFollowing() {
+    if (!document.body) return;
+    if (!homeEl) {
+      const search = el('input', { type: 'search', autocomplete: 'off', autocapitalize: 'off', spellcheck: false,
+        oninput: (e) => { homeQuery = e.target.value; renderHome(); } });
+      homeEl = el('div', { id: 'cbc-home' }, el('div', { class: 'cbc-wrap' },
+        el('div', { class: 'cbc-ptr' }), el('div', { class: 'cbc-acct' }), el('div', { class: 'cbc-search' }, search, el('div', { class: 'cbc-filters' })), el('div', { class: 'cbc-list' })));
+      onPullToRefresh(homeEl, homeEl.querySelector('.cbc-ptr'), () => (homeTab === 'dms' ? loadDms(true) : loadFollowing(true)));
+      tabsEl = el('div', { id: 'cbc-tabs' });
+      document.body.append(homeEl, tabsEl);
+      // Keep lists fresh while they're on screen.
+      let tick = 0;
+      setInterval(() => {
+        if (!root.classList.contains('cbc-home') || document.hidden) return;
+        tick++;
+        if (homeTab === 'following') loadFollowing(false); // refreshes at most once a minute
+        if (homeTab === 'dms' || tick % 2 === 0) loadDms(false); // keeps the unread badge current
+      }, 30000);
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden || !root.classList.contains('cbc-home')) return;
+        if (homeTab === 'dms') loadDms(false); else loadFollowing(false);
+      });
+    }
+    homeTab = settings.homeTab === 'dms' ? 'dms' : 'following';
+    renderHome();
+    // Saved lists show instantly; these only hit the network if the copy is older than a minute.
+    loadFollowing(false);
+    loadDms(false); // also fills the unread badge on the DMs tab
+    loadBlocked().then(() => renderHome()); // keeps blocked people out of DMs
+  }
+
+  // Following is for watching: tapping someone offers the ways to open them.
+  function personChoices(name, online) {
+    const close = () => wrap.remove();
+    const choice = (label, sub, cls, fn) => el('button', { class: 'cbc-btn ' + cls, onclick: () => { close(); fn(); } }, label, el('small', {}, sub));
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      el('div', { id: 'cbc-dialog' }, el('h3', {}, showName(name)),
+        el('div', { style: 'color:var(--cbc-dim); font-size:14px' }, online ? 'Online now' : 'Offline'),
+        el('div', { class: 'cbc-choices' },
+          choice('Watch', 'Room with video on top and chat below. Video and sound will be visible.', 'cbc-acc', () => { setWatching(name); goApp(`/${name}/`); }),
+          choice('🎧 Listen', 'Their room with sound only. The video stays hidden.', '', () => { setWatching(''); setListening(name); goApp(`/${name}/`); }),
+          choice('Room chat', 'Their room as a chat only, no video.', '', () => goApp(`/${name}/`)),
+          choice('Message', 'Private conversation, like the DMs tab.', '', () => goApp(dmUrl(name))),
+          el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
+    openDialog(wrap);
+  }
+
+  // ---------- our own DM conversation screen ----------
+  // Loads the conversation from the site (api/messaging/history/<name>/) and sends through the same
+  // endpoint the site uses (api/messaging/publish/). New messages: the site's own (hidden) DM gets live
+  // updates, so a change there triggers a refresh; a gentle poll (4 s, slowing to 30 s when quiet) backs
+  // it up. If loading fails, the screen steps aside and the site's own DM shows instead.
+  const dm = {
+    user: '', messages: new Map(), drafts: {}, el: null, box: null, timer: null, delay: 4000, seq: 0, inFlight: 0, loaded: false,
+    failed: false, olderDone: false, sig: '', siteWatch: null, reloadAgain: false, query: '', revealed: new Set(), translate: false, tr: {},
+  };
+
+  // Unsent text per chat, kept on the device so it survives closing the app.
+  let draftTimer = null;
+  function setDraft(text) {
+    const k = (dm.user || '').toLowerCase();
+    if (!k || (dm.drafts[k] || '') === (text.trim() ? text : '')) return;
+    if (text.trim()) dm.drafts[k] = text; else delete dm.drafts[k];
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => store.set('drafts', dm.drafts), 400);
+  }
+  const realMessages = () => [...dm.messages.values()].filter((m) => !m.temp);
+  function dmMessageKey(m) { return m.id ? 'id:' + m.id : `t:${m.time}|${m.fromMe}|${m.text}`; }
+  function parseDm(raw) {
+    let from = raw.from_user;
+    if (typeof from === 'string') { try { from = JSON.parse(from); } catch (e) { from = { username: from }; } }
+    const fromName = String((from && (from.username || from.user)) || '').toLowerCase();
+    const me = (account.name || '').toLowerCase();
+    const other = String(raw.other_user || dm.user || '').toLowerCase();
+    // Who sent it: compare with you if your name is known, otherwise with the other person.
+    const fromMe = fromName ? (me ? fromName === me : fromName !== other) : false;
+    return { id: String(raw.i || raw.id || ''), text: String(raw.m ?? raw.message ?? ''), time: (Number(raw.created_at) || 0) * 1000,
+      fromMe, media: Array.isArray(raw.media) ? raw.media.length : 0, tip: raw.tip_amount,
+      mediaItems: Array.isArray(raw.media) ? raw.media.map((x) => ({ url: x.media_url || x.url || '', thumb: x.media_thumbnail_url || x.thumbnail_url || '' })) : [] };
+  }
+
+  // A sent message that's now in the real history replaces its temporary copy.
+  function reconcileTemps() {
+    const real = realMessages().filter((m) => m.fromMe);
+    for (const [k, t] of dm.messages) {
+      if (!t.temp) continue;
+      if (real.some((m) => (t.text ? m.text === t.text : m.media > 0) && m.time >= t.time - 120000)) dm.messages.delete(k);
+    }
+  }
+
+  async function loadDmHistory(older) {
+    const user = dm.user;
+    if (!user) return false;
+    if (dm.inFlight && !older) { dm.reloadAgain = true; return false; } // run once more when the current one ends
+    const seq = ++dm.seq;
+    dm.inFlight++;
+    let changed = false;
+    try {
+      const offset = older ? realMessages().length : 0;
+      const data = await getJSON(`/api/messaging/history/${encodeURIComponent(user)}/` + (older ? `?offset=${offset}` : ''));
+      if (user !== dm.user) return false; // switched conversation meanwhile
+      const list = Array.isArray(data.messages) ? data.messages : null;
+      if (!list) throw new Error('unexpected answer');
+      const before = realMessages().length;
+      for (const raw of list) { const m = parseDm(raw); dm.messages.set(dmMessageKey(m), m); }
+      reconcileTemps();
+      if (older && realMessages().length === before) dm.olderDone = true;
+      changed = realMessages().length !== before;
+      const firstLoad = !dm.loaded;
+      if (firstLoad) dm.unreadAtOpen = Number(data.num_unread) || (dms.threads.find((t) => t.name.toLowerCase() === user.toLowerCase()) || {}).unread || 0;
+      dm.failed = false;
+      dm.loaded = true;
+      renderDm(firstLoad ? 'bottom' : older ? 'keep' : 'auto');
+      if (dm.translate && changed) translateDm();
+    } catch (e) {
+      if (user === dm.user && !dm.loaded && seq === dm.seq) { dm.failed = true; applyMode(); } // step aside: show the site's DM
+    } finally {
+      dm.inFlight--;
+      if (dm.reloadAgain && !dm.inFlight) { dm.reloadAgain = false; setTimeout(() => loadDmHistory(false), 0); }
+    }
+    return changed;
+  }
+
+  // Polling that slows down when nothing happens and speeds up again on activity.
+  function scheduleDmPoll(reset) {
+    clearTimeout(dm.timer);
+    if (reset) dm.delay = 4000;
+    dm.timer = setTimeout(async () => {
+      if (!root.classList.contains('cbc-customdm')) { dm.timer = null; return; }
+      const changed = document.hidden ? false : await loadDmHistory(false);
+      dm.delay = changed ? 4000 : Math.min(dm.delay * 2, 30000);
+      scheduleDmPoll(false);
+    }, dm.delay);
+  }
+
+  // Photos: uploaded first (api/ts/chatmessages/media/upload/), then sent as part of the message.
+  async function uploadPhoto(file) {
+    if (file.size > 50 * 1024 * 1024) throw new Error('That file is too big (50 MB max).');
+    const form = new FormData();
+    form.append('media', file);
+    form.append('csrfmiddlewaretoken', getCookie('csrftoken'));
+    const r = await request('POST', '/api/ts/chatmessages/media/upload/', { body: form });
+    let id = null;
+    try { const j = JSON.parse(r.text); id = (j.payload && j.payload.media_id) ?? null; } catch (e) { /* not JSON */ }
+    if (!r.ok || id === null) throw new Error("Couldn't upload the photo.");
+    return id;
+  }
+
+  async function sendDm(text, files) {
+    text = (text || '').trim();
+    files = files || [];
+    if ((!text && !files.length) || !dm.user) return;
+    if (!account.name) readAccountFromPage();
+    const to = dm.user;
+    const temp = { id: '', key: 'tmp' + Date.now() + Math.random(), temp: true, text, time: Date.now(), fromMe: true, media: files.length, pending: true, files };
+    dm.messages.set(temp.key, temp);
+    renderDm('bottom');
+    let mediaIds = [];
+    try { mediaIds = await Promise.all(files.map(uploadPhoto)); }
+    catch (e) { temp.pending = false; temp.failed = true; temp.error = (e.message || "Couldn't upload the photo.") + ' Tap to try again.'; renderDm('auto'); return; }
+    dm.messages.set(temp.key, temp);
+    renderDm('bottom');
+    const form = new FormData();
+    form.append('room', '');
+    form.append('to_user', to);
+    form.append('from_user', account.name || '');
+    form.append('message', JSON.stringify(mediaIds.length ? { m: text, media_id: mediaIds } : { m: text }));
+    form.append('originating_room', '');
+    form.append('csrfmiddlewaretoken', getCookie('csrftoken'));
+    try {
+      const r = await request('POST', '/api/messaging/publish/', { body: form });
+      let ok = r.ok;
+      let err = '';
+      try {
+        const j = JSON.parse(r.text);
+        if (j.status && !/^(ok|success)$/i.test(String(j.status))) ok = false;
+        err = [j.error, j.message, j.detail].find((x) => typeof x === 'string') || '';
+      } catch (e) { /* not JSON */ }
+      if (!ok) throw new Error(err || 'HTTP ' + r.status);
+      temp.pending = false; // keep it showing until the real copy arrives in the history
+      if (to === dm.user) { await loadDmHistory(false); scheduleDmPoll(true); }
+    } catch (e) {
+      temp.pending = false;
+      temp.failed = true;
+      temp.error = (e && e.message && !/^HTTP|abort|Failed to fetch|NetworkError/i.test(e.message) ? e.message + ' ' : '') + 'Not sent. Tap to try again.';
+      if (to === dm.user) renderDm('auto');
+    }
+  }
+
+  function revealPhoto(key) {
+    const show = () => { dm.revealed.add(key); renderDm('keep'); };
+    if (videoOn()) { show(); return; }
+    confirmDialog('Show photo?', 'The photo will be visible on your screen. Make sure nobody around can see it.', 'Show', show);
+  }
+
+  // Translation through the site's own translator (api/messaging/message-translation/), 10 at a time.
+  async function translateDm() {
+    const lang = (settings.translateTo || navigator.language || 'en').slice(0, 2).toLowerCase();
+    const todo = [...dm.messages.values()].filter((m) => !m.fromMe && m.id && m.text && !dm.tr[m.id] && !/%%%\[emoticon/.test(m.text));
+    for (let i = 0; i < todo.length; i += 10) {
+      const batch = todo.slice(i, i + 10);
+      const form = new FormData();
+      form.append('messages', JSON.stringify(batch.map((m) => ({ message_id: m.id, message_text: m.text }))));
+      form.append('translate_to', JSON.stringify([lang]));
+      form.append('source', 'public');
+      form.append('csrfmiddlewaretoken', getCookie('csrftoken'));
+      try {
+        const r = await request('POST', '/api/messaging/message-translation/', { body: form });
+        const j = JSON.parse(r.text);
+        for (const x of j.messages || []) { const t = x.translations && x.translations[lang]; if (t && t !== x.message_text) dm.tr[x.message_id] = t; }
+      } catch (e) { toast("Couldn't translate right now."); break; }
+      renderDm('keep');
+    }
+  }
+
+  // Export: loads the whole conversation (up to a limit) and saves it as a text file.
+  async function exportDm() {
+    toast('Preparing the chat…');
+    for (let n = 0; n < 40 && !dm.olderDone; n++) { await loadDmHistory(true); }
+    const me = showName(account.name || 'Me');
+    const them = showName(dm.user);
+    const lines = [...dm.messages.values()].filter((m) => !m.temp).sort((a, b) => a.time - b.time).map((m) => {
+      const when = m.time ? new Date(m.time).toLocaleString() : '';
+      const extra = [m.tip ? `[tip ${m.tip} tokens]` : '', m.media ? `[${m.media} photo${m.media > 1 ? 's' : ''}]` : ''].filter(Boolean).join(' ');
+      return `${when} — ${m.fromMe ? me : them}: ${[extra, m.text].filter(Boolean).join(' ')}`;
+    });
+    const text = `Chat with ${them} (${dm.user})\nExported ${new Date().toLocaleString()}\n\n` + lines.join('\n') + '\n';
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `chat-${dm.user}-${new Date().toISOString().slice(0, 10)}.txt`, style: 'display:none' });
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    try { await navigator.clipboard.writeText(text); toast('Saved as a file (and copied).'); } catch (e) { toast('Saved as a file.'); }
+  }
+
+  function dayLabel(ms) {
+    const d = new Date(ms); const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (ms >= start) return 'Today';
+    if (ms >= start - 86400000) return 'Yesterday';
+    return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+
+  // scroll: 'bottom' (first load / your own send), 'keep' (after loading earlier), 'auto' (stay put
+  // unless you were already at the bottom). Only redraws when something actually changed.
+  function renderDm(scroll) {
+    if (!dm.el) return;
+    const list = dm.el.querySelector('.cbc-dm-list');
+    const q = dm.query.trim().toLowerCase();
+    const msgs = [...dm.messages.values()].sort((a, b) => a.time - b.time).filter((m) => m.text || m.media || m.tip || m.temp).filter((m) => !q || (m.text || '').toLowerCase().includes(q) || (dm.tr[m.id] || '').toLowerCase().includes(q));
+    const sig = [dm.user, dm.loaded, dm.olderDone, q, dm.revealed.size, Object.keys(dm.tr).length, dm.translate, ...msgs.map((m) => (m.id || m.key) + (m.pending ? 'p' : '') + (m.failed ? 'f' : ''))].join(',');
+    if (sig === dm.sig && scroll !== 'bottom') return;
+    dm.sig = sig;
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const prevTop = list.scrollTop;
+    const prevHeight = list.scrollHeight;
+    const frag = document.createDocumentFragment();
+    if (q) frag.append(el('div', { class: 'cbc-dm-day' }, msgs.length ? `${msgs.length} matching message${msgs.length === 1 ? '' : 's'}` : 'No matches in loaded messages'));
+    if (!q && !dm.olderDone && msgs.length >= 10) frag.append(el('button', { class: 'cbc-btn cbc-dm-more', onclick: () => loadDmHistory(true) }, 'Load earlier messages'));
+    if (!msgs.length && !q) frag.append(el('div', { class: 'cbc-dm-empty' }, dm.loaded ? `Say hi to ${showName(dm.user)} 👋` : 'Loading…'));
+    // "New messages" line before the first unread message (the last N messages from them).
+    let newFrom = -1;
+    if (dm.unreadAtOpen && !q) { let n = 0; for (let j = msgs.length - 1; j >= 0; j--) { if (!msgs[j].fromMe) { n++; if (n === dm.unreadAtOpen) { newFrom = j; break; } } } }
+    let newLine = null;
+    let lastDay = '';
+    msgs.forEach((m, i) => {
+      if (i === newFrom) { newLine = el('div', { class: 'cbc-dm-new' }, 'New messages'); frag.append(newLine); }
+      const day = m.time ? dayLabel(m.time) : '';
+      if (day && day !== lastDay) { frag.append(el('div', { class: 'cbc-dm-day' }, day)); lastDay = day; }
+      const content = [];
+      if (m.tip) content.push(el('div', { class: 'cbc-dm-note' }, `Tip · ${m.tip} tokens`));
+      const key = m.id || m.key;
+      if (m.temp && m.files && m.files.length) content.push(el('div', { class: 'cbc-dm-note' }, m.pending ? '📷 Sending photo…' : '📷 Photo'));
+      else if (m.media) {
+        if (dm.revealed.has(key) && m.mediaItems && m.mediaItems.some((x) => x.thumb || x.url)) {
+          m.mediaItems.forEach((x) => { if (x.thumb || x.url) content.push(el('img', { class: 'cbc-reveal', src: x.thumb || x.url, alt: 'Photo', loading: 'lazy',
+            onclick: (e) => { e.stopPropagation(); if (x.url) window.open(x.url, '_blank', 'noopener'); } })); });
+        } else {
+          content.push(el('button', { class: 'cbc-dm-photo', onclick: (e) => { e.stopPropagation(); revealPhoto(key); } }, m.media > 1 ? `📷 ${m.media} photos · tap to show` : '📷 Photo · tap to show'));
+        }
+      }
+      if (m.text) {
+        if (q) { const i = m.text.toLowerCase().indexOf(q); content.push(document.createTextNode(m.text.slice(0, i)), el('mark', {}, m.text.slice(i, i + q.length)), document.createTextNode(m.text.slice(i + q.length))); }
+        else content.push(document.createTextNode(m.text));
+      }
+      if (dm.translate && !m.fromMe && dm.tr[m.id]) content.push(el('div', { class: 'cbc-dm-tr' }, '🌐 ' + dm.tr[m.id]));
+      if (m.failed) content.push(el('div', { class: 'cbc-dm-note' }, m.error));
+      const bubble = el('div', { class: 'cbc-dm-bubble' + (m.pending ? ' cbc-pending' : '') + (m.failed ? ' cbc-failed' : ''),
+        onclick: m.failed ? () => { dm.messages.delete(m.key); sendDm(m.text, m.files); } : null }, content);
+      if (m.text) attachLongPress(bubble, () => messageMenu(m));
+      frag.append(el('div', { class: 'cbc-dm-row' + (m.fromMe ? ' cbc-me' : '') }, bubble));
+      const next = msgs[i + 1];
+      const endOfRun = !next || next.fromMe !== m.fromMe || next.time - m.time > 10 * 60000;
+      if (endOfRun && m.time) frag.append(el('div', { class: 'cbc-dm-time' }, m.pending ? 'Sending…' : new Date(m.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })));
+    });
+    list.textContent = '';
+    list.append(frag);
+    if (newLine && scroll === 'bottom' && !dm.jumpedToNew) { dm.jumpedToNew = true; list.scrollTop = Math.max(0, newLine.offsetTop - 60); return; }
+    if (scroll === 'bottom' || (scroll === 'auto' && nearBottom)) list.scrollTop = list.scrollHeight;
+    else if (scroll === 'keep') list.scrollTop = prevTop + (list.scrollHeight - prevHeight); // stay on the same message
+    else list.scrollTop = prevTop;
+  }
+
+  // Long-press (or right-click) a message: copy it or quote it in your reply.
+  function attachLongPress(target, fn) {
+    let timer = null; let sx = 0; let sy = 0;
+    const cancel = () => { clearTimeout(timer); timer = null; target.classList.remove('cbc-pressed'); };
+    target.addEventListener('pointerdown', (e) => { sx = e.clientX; sy = e.clientY; timer = setTimeout(() => { timer = null; target.classList.remove('cbc-pressed'); if (navigator.vibrate) navigator.vibrate(15); fn(); }, 500); target.classList.add('cbc-pressed'); });
+    target.addEventListener('pointermove', (e) => { if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel(); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => target.addEventListener(t, cancel));
+    target.addEventListener('contextmenu', (e) => { e.preventDefault(); cancel(); fn(); });
+  }
+  function messageMenu(m) {
+    const close = () => wrap.remove();
+    const choice = (label, fn) => el('button', { class: 'cbc-btn', onclick: () => { close(); fn(); } }, label);
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      el('div', { id: 'cbc-dialog' }, el('div', { style: 'color:var(--cbc-dim); font-size:14px; max-height:4.2em; overflow:hidden' }, m.text),
+        el('div', { class: 'cbc-choices' },
+          choice('📋 Copy', async () => { try { await navigator.clipboard.writeText(m.text); toast('Copied.'); } catch (e) { toast("Couldn't copy here."); } }),
+          choice('↩︎ Quote in reply', () => { const box = dm.box; const quote = '> ' + m.text.split('\n').join('\n> ') + '\n'; box.value = quote + box.value; box.dispatchEvent(new Event('input')); box.focus(); box.setSelectionRange(box.value.length, box.value.length); }),
+          el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
+    openDialog(wrap);
+  }
+
+  const EMOJI = ['😀', '😂', '🥰', '😍', '😘', '😊', '😉', '😎', '🤔', '😅', '😭', '😡', '😴', '🙄', '😏', '🥺', '👍', '👎', '👏', '🙏', '💪', '🤝', '👋', '✌️',
+    '❤️', '💕', '💔', '🔥', '✨', '🎉', '💯', '😈', '🌹', '💋', '🍷', '☕', '🌙', '⭐', '🎁', '💸'];
+  function insertEmoji(e) {
+    const box = dm.box;
+    const a = box.selectionStart ?? box.value.length; const b = box.selectionEnd ?? box.value.length;
+    box.value = box.value.slice(0, a) + e + box.value.slice(b);
+    box.dispatchEvent(new Event('input'));
+    box.setSelectionRange(a + e.length, a + e.length);
+    const recent = [e, ...(settings.recentEmoji || []).filter((x) => x !== e)].slice(0, 8);
+    settings.recentEmoji = recent; store.set('settings', settings);
+  }
+
+  function openDmScreen(user) {
+    if (!dm.el) {
+      const coarse = window.matchMedia && matchMedia('(pointer:coarse)').matches;
+      const box = el('textarea', { rows: 1, placeholder: 'Message…', enterKeyHint: coarse ? 'enter' : 'send',
+        oninput: () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 120) + 'px'; sendBtn.disabled = !box.value.trim(); setDraft(box.value); },
+        // Computer: Enter sends, Shift+Enter is a new line. Phone: the keyboard's Enter is a new line; use Send.
+        onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing && ((e.ctrlKey || e.metaKey) || (!e.shiftKey && !coarse))) { e.preventDefault(); doSend(); } } });
+      const sendBtn = el('button', { class: 'cbc-dm-send', disabled: true, onclick: () => doSend(),
+        onpointerdown: (e) => e.preventDefault() }, 'Send'); // keeps the keyboard open on phones
+      const doSend = () => { const t = box.value; if (!t.trim()) return; box.value = ''; setDraft(''); box.dispatchEvent(new Event('input')); sendDm(t); box.focus(); };
+      dm.box = box;
+      const fileIn = el('input', { type: 'file', accept: 'image/*', multiple: true, style: 'display:none',
+        onchange: () => { const files = [...fileIn.files]; fileIn.value = ''; if (files.length) { const t = box.value; box.value = ''; setDraft(''); box.dispatchEvent(new Event('input')); sendDm(t, files); } } });
+      const searchIn = el('input', { type: 'search', placeholder: 'Search this chat', autocomplete: 'off', oninput: () => { dm.query = searchIn.value; renderDm('auto'); } });
+      dm.searchIn = searchIn;
+      const toggleSearch = () => {
+        const on = !dm.el.classList.contains('cbc-searching');
+        dm.el.classList.toggle('cbc-searching', on);
+        if (on) setTimeout(() => searchIn.focus(), 30); else { searchIn.value = ''; dm.query = ''; renderDm('bottom'); }
+      };
+      const emojiPanel = el('div', { class: 'cbc-dm-emoji' });
+      const fillEmoji = () => { emojiPanel.textContent = ''; [...new Set([...(settings.recentEmoji || []), ...EMOJI])].forEach((e) => emojiPanel.append(el('button', { onpointerdown: (ev) => ev.preventDefault(), onclick: () => insertEmoji(e) }, e))); };
+      const qrRow = el('div', { class: 'cbc-dm-qr' });
+      const fillQr = () => { qrRow.textContent = ''; (settings.quickReplies || []).forEach((t) => qrRow.append(el('button', { class: 'cbc-qr-chip',
+        onclick: () => { box.value = t; box.dispatchEvent(new Event('input')); box.focus(); dm.el.classList.remove('cbc-qr-open'); } }, t))); };
+      dm.fillQr = fillQr;
+      fillQr();
+      dm.el = el('div', { id: 'cbc-dm' },
+        el('div', { class: 'cbc-dm-tools' }, el('span', { class: 'cbc-grow' }, ''), el('div', { class: 'cbc-dm-search' }, searchIn),
+          el('button', { class: 'cbc-icon cbc-dm-search-toggle', title: 'Close search', onclick: toggleSearch }, '✕')),
+        el('div', { class: 'cbc-dm-list' }), qrRow, emojiPanel,
+        el('div', { class: 'cbc-dm-compose' },
+          el('button', { class: 'cbc-icon cbc-dm-photo-btn', title: 'Send a photo', onpointerdown: (e) => e.preventDefault(), onclick: () => fileIn.click() }, '📎'),
+          el('button', { class: 'cbc-icon cbc-dm-emoji-toggle', title: 'Emoji', onpointerdown: (e) => e.preventDefault(), onclick: () => { fillEmoji(); dm.el.classList.toggle('cbc-emoji-open'); dm.el.classList.remove('cbc-qr-open'); } }, '😊'),
+          el('button', { class: 'cbc-icon cbc-dm-qr-toggle', title: 'Quick replies', onpointerdown: (e) => e.preventDefault(), onclick: () => { fillQr(); dm.el.classList.toggle('cbc-qr-open'); dm.el.classList.remove('cbc-emoji-open'); } }, '⚡'),
+          box, sendBtn, fileIn));
+      document.body.append(dm.el);
+      onSwipeRight(dm.el, () => goHome('dms'));
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && root.classList.contains('cbc-customdm')) { loadDmHistory(false); scheduleDmPoll(true); } });
+    }
+    if (dm.user !== user) {
+      dm.user = user; dm.messages = new Map(); dm.failed = false; dm.loaded = false; dm.olderDone = false; dm.sig = ''; dm.query = ''; dm.revealed = new Set(); dm.tr = {}; dm.translate = false; dm.unreadAtOpen = 0; dm.jumpedToNew = false;
+      dm.el.classList.remove('cbc-searching', 'cbc-qr-open', 'cbc-emoji-open');
+      // Opened from "Search all chats": start with this chat's search showing the same words.
+      let cq = '';
+      try { cq = sessionStorage.getItem('cbc:chatQuery') || ''; sessionStorage.removeItem('cbc:chatQuery'); } catch (e) { /* ignore */ }
+      if (cq) { dm.query = cq; dm.searchIn.value = cq; dm.el.classList.add('cbc-searching'); }
+      dm.box.value = dm.drafts[user.toLowerCase()] || ''; // each conversation keeps its own unsent text, saved on the device
+      dm.box.dispatchEvent(new Event('input'));
+      renderDm('bottom');
+    }
+    loadDmHistory(false);
+    scheduleDmPoll(true);
+    // The site's hidden DM receives live updates: when it changes, refresh ours.
+    const site = document.getElementById('messaging-container');
+    if (site && (!dm.siteWatch || dm.siteWatch.target !== site)) {
+      if (dm.siteWatch) dm.siteWatch.obs.disconnect();
+      let t = null;
+      const obs = new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => { if (root.classList.contains('cbc-customdm')) { loadDmHistory(false); scheduleDmPoll(true); } }, 600); });
+      obs.observe(site, { childList: true, subtree: true });
+      dm.siteWatch = { obs, target: site };
+    }
+  }
+  function closeDmScreen() {
+    clearTimeout(dm.timer); dm.timer = null;
+    if (dm.siteWatch) { dm.siteWatch.obs.disconnect(); dm.siteWatch = null; }
+  }
+
+  // ---------- quick hide ----------
+  // A plain clock screen covers everything instantly (video paused). Double-tap to come back.
+  let decoyEl = null;
+  let decoyTimer = null;
+  let titleBeforeDecoy = '';
+  function showDecoy() {
+    if (!decoyEl) {
+      decoyEl = el('div', { id: 'cbc-decoy' }, el('div', { class: 'cbc-clock' }), el('div', { class: 'cbc-date' }), el('div', { class: 'cbc-alarm' }, '⏰  No alarms'));
+      onDoubleTap(decoyEl, hideDecoy);
+      document.body.append(decoyEl);
+    }
+    const tick = () => {
+      const d = new Date();
+      decoyEl.querySelector('.cbc-clock').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      decoyEl.querySelector('.cbc-date').textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    };
+    tick();
+    clearInterval(decoyTimer);
+    decoyTimer = setInterval(tick, 15000);
+    document.querySelectorAll('video, audio').forEach((v) => { try { v.pause(); v.muted = true; } catch (e) { /* ignore */ } });
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); // closes the keyboard
+    titleBeforeDecoy = document.title;
+    settingTitle = true; document.title = 'Clock'; settingTitle = false;
+    root.classList.add('cbc-decoyed');
+  }
+  function hideDecoy() {
+    root.classList.remove('cbc-decoyed');
+    clearInterval(decoyTimer);
+    applyTitle();
+    if (videoOn()) placeVideo();
+    else if (audioOn()) startListening(true); // the double-tap counts as a tap, so sound can resume
+  }
+  // Double-tap that works with both touch and mouse; single taps still do their normal job.
+  function onDoubleTap(target, fn, filter) {
+    let last = 0;
+    target.addEventListener('pointerup', (e) => {
+      if (filter && !filter(e)) return;
+      const now = Date.now();
+      if (now - last < 350) { last = 0; e.preventDefault(); fn(); } else last = now;
+    });
+  }
+  function setupShake() {
+    let lastShake = 0;
+    let lastMag = null;
+    window.addEventListener('devicemotion', (e) => {
+      if (!settings.shakeHide || root.classList.contains('cbc-decoyed')) return;
+      const a = e.accelerationIncludingGravity;
+      if (!a) return;
+      const mag = Math.abs(a.x || 0) + Math.abs(a.y || 0) + Math.abs(a.z || 0);
+      if (lastMag !== null && Math.abs(mag - lastMag) > 30) {
+        const now = Date.now();
+        if (now - lastShake < 800) { lastShake = 0; showDecoy(); } else lastShake = now;
+      }
+      lastMag = mag;
+    });
+  }
+
+  // ---------- app lock (PIN) ----------
+  // Note: this keeps people from casually opening the app on your phone. It isn't strong security:
+  // anyone who can turn off the userscript can see the site.
+  async function hashPin(pin) {
+    const text = 'cbc-pin:' + pin;
+    try {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch (e) {
+      let h = 0; for (const c of text) h = (h * 31 + c.charCodeAt(0)) | 0; return 'x' + h;
+    }
+  }
+  function markActive() { try { localStorage.setItem('cbc:lastActive', String(Date.now())); } catch (e) { /* ignore */ } }
+  let lastMark = 0;
+  ['pointerdown', 'keydown'].forEach((t) => document.addEventListener(t, () => { if (Date.now() - lastMark > 10000) { lastMark = Date.now(); markActive(); } }, true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { markActive(); return; }
+    if (!settings.pinHash) return;
+    let last = 0;
+    try { last = Number(localStorage.getItem('cbc:lastActive')) || 0; } catch (e) { /* ignore */ }
+    const after = Number(settings.lockAfter ?? 5);
+    if (after === 0 || Date.now() - last > after * 60000) lockNow();
+  });
+
+  // A 4-digit keypad, used by the lock screen and when setting a PIN.
+  function keypad(onDone) {
+    let digits = '';
+    const dots = el('div', { class: 'cbc-dots' }, [0, 1, 2, 3].map(() => el('span')));
+    const show = () => [...dots.children].forEach((d, i) => d.classList.toggle('cbc-on', i < digits.length));
+    const press = (k) => {
+      if (k === 'del') digits = digits.slice(0, -1);
+      else if (digits.length < 4) digits += k;
+      show();
+      if (digits.length === 4) { const d = digits; setTimeout(() => onDone(d, () => { digits = ''; show(); dots.classList.remove('cbc-wrong'); void dots.offsetWidth; dots.classList.add('cbc-wrong'); }), 120); }
+    };
+    const pad = el('div', { class: 'cbc-keypad' }, ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'].map((k) =>
+      el('button', { class: k ? '' : 'cbc-blank', onclick: () => k && press(k), 'aria-label': k === 'del' ? 'Delete' : k }, k === 'del' ? '⌫' : k)));
+    return { dots, pad, reset: () => { digits = ''; show(); } };
+  }
+
+  let lockEl = null;
+  function lockNow() {
+    if (!settings.pinHash) { root.classList.remove('cbc-locked'); return; }
+    if (lockEl) lockEl.remove();
+    const k = keypad(async (pin, wrong) => {
+      if (await hashPin(pin) === settings.pinHash) { root.classList.remove('cbc-locked'); markActive(); lockEl.remove(); lockEl = null; }
+      else wrong();
+    });
+    lockEl = el('div', { id: 'cbc-lock' }, el('h2', {}, 'Enter PIN'), k.dots, k.pad,
+      el('button', { class: 'cbc-lock-link', onclick: () => {
+        confirmDialog('Forgot your PIN?', 'This turns off the app lock and logs you out of Chaturbate on this browser. You can set a new PIN after logging back in.', 'Reset and log out', async () => {
+          await updateSettings({ pinHash: '' });
+          root.classList.remove('cbc-locked');
+          forgetLists();
+          const token = getCookie('csrftoken');
+          if (!token) { go('/auth/logout/'); return; }
+          const form = el('form', { method: 'post', action: '/auth/logout/', style: 'display:none' }, el('input', { type: 'hidden', name: 'csrfmiddlewaretoken', value: token }));
+          document.body.append(form); form.submit();
+        });
+      } }, 'Forgot PIN?'));
+    document.body.append(lockEl);
+    root.classList.add('cbc-locked');
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }
+
+  // ---------- gestures ----------
+  // Swipe right (a quick horizontal swipe, not a scroll) to go back.
+  function onSwipeRight(target, fn) {
+    let sx = 0; let sy = 0; let st = 0; let ok = false;
+    target.addEventListener('touchstart', (e) => {
+      const t = e.touches[0];
+      ok = e.touches.length === 1 && !(e.target.closest && e.target.closest('.cbc-dm-qr, .cbc-dm-emoji, input[type=range], .cbc-seg'));
+      sx = t.clientX; sy = t.clientY; st = Date.now();
+    }, { passive: true });
+    target.addEventListener('touchend', (e) => {
+      if (!ok) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - sx; const dy = Math.abs(t.clientY - sy);
+      if (dx > 80 && dy < 50 && Date.now() - st < 700) fn();
+    }, { passive: true });
+  }
+  // Pull down at the top of a list to refresh it.
+  function onPullToRefresh(scroller, hint, fn) {
+    let sy = 0; let pulling = false; let dist = 0;
+    scroller.addEventListener('touchstart', (e) => { pulling = scroller.scrollTop <= 0 && e.touches.length === 1; sy = e.touches[0].clientY; dist = 0; }, { passive: true });
+    scroller.addEventListener('touchmove', (e) => {
+      if (!pulling) return;
+      dist = Math.max(0, e.touches[0].clientY - sy);
+      if (dist <= 0) return;
+      hint.classList.add('cbc-pulling');
+      hint.style.height = Math.min(70, dist / 2) + 'px';
+      hint.textContent = dist > 120 ? '↻ Release to refresh' : '↓ Pull to refresh';
+    }, { passive: true });
+    scroller.addEventListener('touchend', () => {
+      if (!pulling) return;
+      pulling = false;
+      hint.classList.remove('cbc-pulling');
+      if (dist > 120) { hint.textContent = 'Refreshing…'; hint.style.height = '34px'; Promise.resolve(fn()).finally(() => { hint.style.height = '0'; }); }
+      else hint.style.height = '0';
+    }, { passive: true });
+  }
+
+  // ---------- instant back to Following / DMs ----------
+  // Shows our home screen on top of the current page without loading a new one, so Chaturbate's
+  // page (and its loading skeleton) never appears. The address becomes /followed-cams/ and the
+  // browser's back button returns to where you were.
+  function armBackTrap() {
+    let from = null;
+    try { from = sessionStorage.getItem('cbc:fromApp'); sessionStorage.removeItem('cbc:fromApp'); } catch (e) { return; }
+    if (!from || !settings.followingHome) return;
+    const here = location.pathname + location.search;
+    if (from !== here && from !== location.pathname) return;
+    if (!(roomName() || isMessagesPath())) return;
+    // Give the site a moment to set up its own history first, then add one entry on top of it.
+    setTimeout(() => {
+      if (location.pathname + location.search !== here) return;
+      try {
+        history.replaceState(Object.assign({}, history.state, { cbcBase: true }), '');
+        history.pushState({ cbcTop: true }, '', here);
+      } catch (e) { /* ignore */ }
+    }, 600);
+  }
+
+  function goHome(tab, opts = {}) {
+    if (!settings.followingHome) { go('/followed-cams/'); return; }
+    closeSettings(true);
+    // On a room/DM opened from our screens, step back onto the entry that shows home (no extra history).
+    if (history.state && history.state.cbcTop && !opts.replace) {
+      try { sessionStorage.setItem('cbc:fromTab', tab || (typeof homeTab === 'string' ? homeTab : 'following')); } catch (e) { /* ignore */ }
+      history.back();
+      return;
+    }
+    if (location.pathname !== '/followed-cams/' || location.search) {
+      // replace: used when the current page should not stay in history (the inbox redirect), so Back can't loop.
+      try { history[opts.replace ? 'replaceState' : 'pushState']({ cbcHome: true }, '', '/followed-cams/'); } catch (e) { go('/followed-cams/'); return; }
+    }
+    if (tab === 'dms' || tab === 'following') { settings.homeTab = tab; store.set('settings', settings); }
+    checkUrl();
+    applyMode();
+    if (tab && homeEl) setTab(tab);
+  }
+
+  // ---------- discreet tab title ----------
+  let settingTitle = false;
+  function applyTitle() {
+    if (!settings.safeTitle || settingTitle || root.classList.contains('cbc-decoyed')) return; // the clock screen keeps its own title
+    const person = currentPerson();
+    const base = person ? 'Chat · ' + showName(person) : root.classList.contains('cbc-msgs') ? 'Messages' : 'Chat';
+    const unread = (typeof dms !== 'undefined' && dms.threads) ? dms.threads.filter((t) => t.unread).length : 0;
+    const want = (unread ? `(${unread}) ` : '') + base;
+    if (document.title !== want) {
+      settingTitle = true;
+      document.title = want;
+      settingTitle = false;
+    }
+  }
+
+  // ---------- browser notifications ----------
+  // Alerts for chosen people coming online, and optionally new DMs. They only run while a
+  // Chaturbate tab is open, and say "Chat" plus the nickname, nothing explicit.
+  let alertList = {}; // lowercase username -> true
+  let alertState = { online: null, lastDm: 0 }; // who was online at the last check; newest DM already alerted
+  const canNotify = () => typeof Notification !== 'undefined';
+  const alertsReady = () => canNotify() && settings.notifyOn && Notification.permission === 'granted';
+
+  async function enableNotifications() {
+    if (!canNotify()) { toast("This browser doesn't support notifications here."); return false; }
+    let perm = Notification.permission;
+    if (perm === 'default') perm = await Notification.requestPermission();
+    if (perm !== 'granted') {
+      toast('Notifications are blocked for this site. Allow them in the browser\'s site settings, then try again.');
+      await updateSettings({ notifyOn: false });
+      return false;
+    }
+    // Android Chrome-based browsers allow the permission but can't show notifications from a page.
+    try { new Notification('Chat', { body: 'Notifications are on.', tag: 'cbc-test', silent: true }); }
+    catch (e) {
+      toast("This browser can't show notifications from the site (common on Android Chrome, Brave and Edge). Try Firefox, or use a computer.");
+      await updateSettings({ notifyOn: false });
+      return false;
+    }
+    await updateSettings({ notifyOn: true });
+    return true;
+  }
+
+  async function toggleAlert(name) {
+    const key = name.toLowerCase();
+    if (alertList[key]) delete alertList[key];
+    else {
+      if (!alertsReady() && !(await enableNotifications())) return;
+      alertList[key] = true;
+    }
+    await store.set('alertList', alertList);
+    toast(alertList[key] ? `You'll get a notification when ${showName(name)} comes online.` : `Notifications off for ${showName(name)}.`);
+  }
+
+  // Quiet hours: no notifications between two times (works across midnight, e.g. 23:00 → 08:00).
+  function inQuietHours() {
+    if (!settings.quietOn) return false;
+    const toMin = (s) => { const [h, m] = String(s || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+    const now = new Date(); const cur = now.getHours() * 60 + now.getMinutes();
+    const a = toMin(settings.quietFrom); const b = toMin(settings.quietTo);
+    return a <= b ? cur >= a && cur < b : cur >= a || cur < b;
+  }
+  function notify(body, url, tag, plain) {
+    if (!alertsReady() || inQuietHours()) return;
+    try {
+      const n = new Notification('Chat', { body: settings.plainNotify && plain ? plain : body, tag, silent: false });
+      n.onclick = () => { window.focus(); go(url); n.close(); };
+    } catch (e) { /* some browsers only allow notifications from a service worker */ }
+  }
+
+  async function checkOnlineAlerts(onlineNames) {
+    const now = new Set(onlineNames.map((n) => n.toLowerCase()));
+    const before = alertState.online ? new Set(alertState.online) : null;
+    if (before && alertsReady()) {
+      for (const name of onlineNames) {
+        const key = name.toLowerCase();
+        if (alertList[key] && !before.has(key)) notify(`${showName(name)} is online`, `/${name}/`, 'cbc-online-' + key, 'Someone is online');
+      }
+    }
+    recordOnline(before, now);
+    alertState.online = [...now];
+    await store.set('alertState', alertState);
+  }
+
+  async function alertTick() {
+    if (!alertsReady()) return;
+    try {
+      // Re-read shared state so several open tabs don't repeat the same alert.
+      alertState = { ...alertState, ...(await store.get('alertState', {})) };
+      if (Object.keys(alertList).length && !root.classList.contains('cbc-home')) {
+        let res = await fetchRooms('follow=true', false);
+        if (res.unfiltered) { try { res = await fetchRooms('follow=true', true); } catch (e) { /* keep first */ } }
+        await checkOnlineAlerts(res.list.map((r) => r.name));
+      }
+      if (settings.notifyDms) {
+        const data = await getJSON('/api/messaging/threads/?offset=0&limit=20');
+        const me = (account.name || '').toLowerCase();
+        const fresh = (data.threads || []).map((t) => ({ name: (t.other_user || {}).username, time: (Number(t.created_at) || 0) * 1000, unread: Number(t.num_unread) || 0, from: String(t.from_user || '').toLowerCase() }))
+          .filter((t) => t.name && t.unread && t.from !== me && t.time > alertState.lastDm);
+        if (alertState.lastDm) fresh.filter((t) => !dmPref(t.name).muted).forEach((t) => notify(`New message from ${showName(t.name)}`, dmUrl(t.name), 'cbc-dm-' + t.name.toLowerCase(), 'New message'));
+        const newest = Math.max(alertState.lastDm, ...(data.threads || []).map((t) => (Number(t.created_at) || 0) * 1000));
+        if (newest !== alertState.lastDm) { alertState.lastDm = newest; await store.set('alertState', alertState); }
+      }
+    } catch (e) { /* try again next time */ }
+  }
+
+  // ---------- your own groups ----------
+  let groups = {}; // group name -> [lowercase usernames]
+  let homeFilter = 'all'; // 'all' | 'fav' | 'g:<name>'
+  const inGroup = (g, n) => (groups[g] || []).includes(String(n).toLowerCase());
+  async function saveGroups() { await store.set('groups', groups); renderHome(); }
+  const passesFilter = (n) => homeFilter === 'all' || (homeFilter === 'fav' ? isFav(n) : inGroup(homeFilter.slice(2), n));
+
+  // ---------- block / unblock (Chaturbate's ignore list) ----------
+  let blocked = null; // Set of lowercase usernames, loaded on demand
+  async function loadBlocked(force) {
+    if (blocked && !force) return blocked;
+    try { const d = await getJSON('/api/ts/chat/ignored-users/'); blocked = new Set((d.users || []).map((u) => String(u.username || u).toLowerCase())); }
+    catch (e) { blocked = blocked || new Set(); }
+    return blocked;
+  }
+  const isBlocked = (n) => !!(blocked && blocked.has(String(n).toLowerCase()));
+  async function setBlocked(n, on) {
+    try {
+      let r;
+      if (on) { const form = new FormData(); form.append('username', n); form.append('csrfmiddlewaretoken', getCookie('csrftoken')); r = await request('POST', '/api/ts/chat/ignored-users/', { body: form }); }
+      else r = await request('DELETE', `/api/ts/chat/ignored-users/?username=${encodeURIComponent(n)}`);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      await loadBlocked(true);
+      if (on) blocked.add(n.toLowerCase()); else blocked.delete(n.toLowerCase());
+      toast(on ? `${showName(n)} is blocked. You won't see their messages.` : `${showName(n)} is unblocked.`);
+      renderHome();
+      return true;
+    } catch (e) { toast(on ? "Couldn't block right now." : "Couldn't unblock right now."); return false; }
+  }
+
+  // ---------- online history ----------
+  // Recorded from what this app sees while it's open: who came online / went offline, and when.
+  let onlineLog = []; // [{ u, on, t }]
+  function recordOnline(before, now) {
+    if (!before) return;
+    const t = Date.now();
+    for (const u of now) if (!before.has(u)) onlineLog.push({ u, on: true, t });
+    for (const u of before) if (!now.has(u)) onlineLog.push({ u, on: false, t });
+    const weekAgo = t - 7 * 86400000;
+    onlineLog = onlineLog.filter((x) => x.t > weekAgo).slice(-600);
+    store.set('onlineLog', onlineLog);
+  }
+  function lastSeenText(n) {
+    const k = String(n).toLowerCase();
+    const mine = onlineLog.filter((x) => x.u === k);
+    if (!mine.length) return '';
+    const last = mine[mine.length - 1];
+    const when = (ms) => `${dayLabel(ms)} ${new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    if (last.on) return `Online since ${when(last.t)}`;
+    const start = [...mine].reverse().find((x) => x.on && x.t < last.t);
+    return start ? `Last online ${when(start.t)} – ${new Date(last.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : `Went offline ${when(last.t)}`;
+  }
+
+  // ---------- mute and archive conversations ----------
+  let dmPrefs = {}; // lowercase username -> { muted, archivedAt }
+  const dmPref = (n) => dmPrefs[String(n || '').toLowerCase()] || {};
+  async function setDmPref(n, patch) {
+    const k = String(n).toLowerCase();
+    dmPrefs[k] = { ...dmPref(n), ...patch };
+    if (!dmPrefs[k].muted && !dmPrefs[k].archivedAt && !dmPrefs[k].pinnedAt) delete dmPrefs[k];
+    await store.set('dmPrefs', dmPrefs);
+    renderHome();
+  }
+  // Archived chats come back when a newer message arrives.
+  const isArchived = (t) => { const a = dmPref(t.name).archivedAt; return !!a && !(t.time > a); };
+  let showArchived = false;
+
+  // ---------- favourites (your friends group) ----------
+  let favs = {}; // lowercase username -> true
+  const isFav = (n) => !!favs[String(n || '').toLowerCase()];
+  async function toggleFav(n) {
+    const k = String(n).toLowerCase();
+    if (favs[k]) delete favs[k]; else favs[k] = true;
+    await store.set('favs', favs);
+    renderHome();
+    toast(favs[k] ? `${showName(n)} added to favourites.` : `${showName(n)} removed from favourites.`);
+  }
+
+  // ---------- private notes ----------
+  // Saved to your Chaturbate notes (/api/notes/for_user/<name>/), with a copy on this device so
+  // they still show if the site's notes can't be reached.
+  let localNotes = {};
+  const noteCache = {};
+  async function getNote(n) {
+    const k = String(n).toLowerCase();
+    if (noteCache[k] !== undefined) return noteCache[k];
+    try {
+      const data = await getJSON(`/api/notes/for_user/${encodeURIComponent(n)}/`);
+      noteCache[k] = typeof data.text === 'string' ? data.text : (localNotes[k] || '');
+    } catch (e) { noteCache[k] = localNotes[k] || ''; }
+    return noteCache[k];
+  }
+  async function saveNote(n, text) {
+    const k = String(n).toLowerCase();
+    text = text.trim();
+    noteCache[k] = text;
+    if (text) localNotes[k] = text; else delete localNotes[k];
+    await store.set('notes', localNotes);
+    let synced = false;
+    try {
+      let r = await request('POST', `/api/notes/for_user/${encodeURIComponent(n)}/`, { json: { text } });
+      if (!r.ok) { const form = new FormData(); form.append('text', text); form.append('csrfmiddlewaretoken', getCookie('csrftoken')); r = await request('POST', `/api/notes/for_user/${encodeURIComponent(n)}/`, { body: form }); }
+      synced = r.ok;
+    } catch (e) { /* kept on this device */ }
+    return synced;
+  }
+
+  // The ⋯ menu next to a person: nickname, favourite, notes, online alerts, profile.
+  function moreMenu(name) {
+    const close = () => wrap.remove();
+    const choice = (label, sub, fn) => el('button', { class: 'cbc-btn', onclick: () => { close(); fn(); } }, label, sub ? el('small', {}, sub) : null);
+    const on = !!alertList[name.toLowerCase()];
+    const noteChoice = choice('📝 Notes', 'Loading…', () => openSettings('notes', name));
+    const blockChoice = choice(isBlocked(name) ? '✅ Unblock' : '🚫 Block', isBlocked(name) ? 'Show their messages again.' : "Uses Chaturbate's ignore list.", () => {
+      if (isBlocked(name)) setBlocked(name, false);
+      else confirmDialog(`Block ${showName(name)}?`, "You won't see their messages or DMs. They aren't told. You can unblock them in Settings → Blocked people.", 'Block', () => setBlocked(name, true));
+    });
+    loadBlocked().then(() => { const b = blockChoice; if (isBlocked(name)) { b.firstChild.textContent = '✅ Unblock'; b.querySelector('small').textContent = 'Show their messages again.'; } });
+    getNote(name).then((t) => { const sub = noteChoice.querySelector('small'); if (sub) sub.textContent = t ? (t.length > 70 ? t.slice(0, 70) + '…' : t) : 'Add a private note. Only you see it.'; });
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      el('div', { id: 'cbc-dialog' }, el('h3', {}, showName(name)), nicks[name.toLowerCase()] ? el('div', { style: 'color:var(--cbc-dim); font-size:14px' }, name) : null,
+        el('div', { class: 'cbc-choices' },
+          choice(nicks[name.toLowerCase()] ? 'Change nickname' : 'Set nickname', nicks[name.toLowerCase()] ? `Now: ${nicks[name.toLowerCase()]}` : 'Only you see it.', () => openSettings('nickEdit', name)),
+          choice(isFav(name) ? '★ Remove from favourites' : '☆ Add to favourites', isFav(name) ? 'Shown at the top of Following and DMs.' : 'Pin them to the top of Following and DMs.', () => toggleFav(name)),
+          noteChoice,
+          choice(dmPref(name).muted ? '🔔 Unmute chat' : '🔇 Mute chat', dmPref(name).muted ? 'Notifications for their messages are off.' : 'No notifications for their messages.', () => setDmPref(name, { muted: !dmPref(name).muted })),
+          choice(dmPref(name).pinnedAt ? '📌 Unpin chat' : '📌 Pin chat', dmPref(name).pinnedAt ? 'Stays at the top of DMs.' : 'Keep this chat at the top of DMs.', () => setDmPref(name, dmPref(name).pinnedAt ? { pinnedAt: 0 } : { pinnedAt: Date.now(), archivedAt: 0 })),
+          choice(dmPref(name).archivedAt ? '📤 Unarchive chat' : '🗄 Archive chat', dmPref(name).archivedAt ? 'Back in your DMs list.' : 'Hide it from DMs until they message again.', () => setDmPref(name, { archivedAt: dmPref(name).archivedAt ? 0 : Date.now() })),
+          choice(on ? '🔔 Notifications: On' : '🔕 Notifications: Off', on ? 'Tap to stop alerts when they come online.' : 'Get a browser notification when they come online.', () => toggleAlert(name)),
+          choice('🏷 Groups', Object.keys(groups).filter((g) => inGroup(g, name)).join(', ') || 'Add them to your own groups.', () => openSettings('personGroups', name)),
+          blockChoice,
+          choice('Profile', lastSeenText(name) || null, () => openSettings('profile', name)),
+          el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
+    openDialog(wrap);
+  }
+
+  // ---------- dialogs ----------
+  // Only one dialog at a time: a new one replaces any that's open.
+  function openDialog(wrap, onCancel) {
+    const old = document.getElementById('cbc-dialog-wrap');
+    if (old) { if (old.cbcCancel) old.cbcCancel(); else old.remove(); }
+    wrap.cbcCancel = onCancel || (() => wrap.remove());
+    document.body.append(wrap);
+  }
+  function confirmDialog(title, text, okLabel, onOk, onCancel) {
+    const close = () => wrap.remove();
+    const cancel = () => { close(); if (onCancel) onCancel(); };
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) cancel(); } },
+      el('div', { id: 'cbc-dialog' }, el('h3', {}, title), el('div', {}, text),
+        el('div', { class: 'cbc-row-btns' },
+          el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: cancel }, 'Cancel'),
+          el('button', { class: 'cbc-btn cbc-acc', onclick: () => { close(); onOk(); } }, okLabel))));
+    openDialog(wrap, cancel);
+  }
+
+  // ---------- settings page ----------
+  // One full-screen page with its own back stack: main → nicknames, backup, profile, edit profile…
+  let settingsEl = null;
+  let stack = [];
+
+  // inTab: shown inside the home screen's Settings tab (tabs stay visible) instead of over everything.
+  function openSettings(view = 'main', arg, inTab = false) {
+    if (settingsEl && settingsEl.classList.contains('cbc-in-tab') !== inTab) closeSettings(true);
+    if (!settingsEl) {
+      settingsEl = el('div', { id: 'cbc-settings', class: inTab ? 'cbc-in-tab' : '' },
+        el('div', { class: 'cbc-s-head' }), el('div', { class: 'cbc-s-body' }, el('div', { class: 'cbc-s-wrap' })));
+      document.body.append(settingsEl);
+      onSwipeRight(settingsEl, () => { if (stack.length > 1) popView(); else if (!settingsEl.classList.contains('cbc-in-tab')) closeSettings(); });
+    }
+    // A page opened directly (profile, nickname…) closes back to where you were.
+    stack = [{ view, arg }];
+    renderSettings();
+  }
+  function pushView(view, arg) { stack.push({ view, arg }); renderSettings(); }
+  function popView() { stack.pop(); if (!stack.length) closeSettings(); else renderSettings(); }
+  function closeSettings(force) {
+    // In the Settings tab, "closing" a sub-page returns to the main settings list.
+    if (!force && settingsEl && settingsEl.classList.contains('cbc-in-tab') && homeTab === 'settings' && root.classList.contains('cbc-home') && stack.length > 1) {
+      stack = [stack[0]];
+      renderSettings();
+      return;
+    }
+    if (settingsEl) { settingsEl.remove(); settingsEl = null; stack = []; }
+  }
+
+  const VIEWS = {};
+  function renderSettings() {
+    if (!settingsEl) return;
+    const { view, arg } = stack[stack.length - 1];
+    const def = VIEWS[view];
+    const head = settingsEl.querySelector('.cbc-s-head');
+    const body = settingsEl.querySelector('.cbc-s-wrap');
+    head.textContent = '';
+    body.textContent = '';
+    settingsEl.classList.toggle('cbc-at-main', stack.length === 1);
+    head.append(...[
+      el('button', { class: 'cbc-btn', onclick: stack.length > 1 ? () => popView() : () => closeSettings() }, stack.length > 1 ? '‹ Back' : '✕'),
+      el('div', { class: 'cbc-grow' }, def.title(arg)),
+      stack.length > 1 ? el('button', { class: 'cbc-btn', onclick: () => closeSettings() }, 'Done') : null].filter(Boolean));
+    def.render(body, arg);
+    settingsEl.querySelector('.cbc-s-body').scrollTop = 0;
+  }
+
+  const group = (title, ...items) => [title ? el('div', { class: 'cbc-gtitle' }, title) : null, el('div', { class: 'cbc-group' }, ...items)].filter(Boolean);
+  const note = (text) => el('div', { class: 'cbc-gnote' }, text);
+  const item = (label, { desc, value, onclick, red, right } = {}) =>
+    el(onclick ? 'button' : 'div', { class: 'cbc-item' + (onclick ? '' : ' cbc-static') + (red ? ' cbc-red' : ''), onclick },
+      el('div', { class: 'cbc-grow' }, label, desc ? el('div', { class: 'cbc-desc' }, desc) : null),
+      value != null ? el('span', { class: 'cbc-val' }, value) : null,
+      right || (onclick ? el('span', { class: 'cbc-chev' }, '›') : null));
+  const toggleItem = (key, label, desc, invert) => {
+    const input = el('input', { type: 'checkbox', class: 'cbc-switch', checked: invert ? !settings[key] : !!settings[key],
+      onchange: (e) => {
+        const value = invert ? !e.target.checked : e.target.checked;
+        if (key === 'privacy') setPrivacy(value, () => { e.target.checked = !e.target.checked; });
+        else updateSettings({ [key]: value });
+      } });
+    return el('label', { class: 'cbc-item' }, el('div', { class: 'cbc-grow' }, label, desc ? el('div', { class: 'cbc-desc' }, desc) : null), input);
+  };
+  const segItem = (key, label, options) => {
+    const seg = el('div', { class: 'cbc-seg' });
+    for (const [value, text] of options) {
+      seg.append(el('button', { class: String(settings[key]) === String(value) ? 'cbc-on' : '',
+        onclick: async () => { await updateSettings({ [key]: value }); renderSettings(); } }, text));
+    }
+    return el('div', { class: 'cbc-item cbc-static' }, el('div', { class: 'cbc-grow' }, label), seg);
+  };
+
+  VIEWS.main = {
+    title: () => 'Settings',
+    render(body) {
+      readAccountFromPage();
+      // Account card
+      const card = el('div', { class: 'cbc-group' });
+      const sub = (text) => el('div', { style: 'color:var(--cbc-dim);font-size:13px' }, text);
+      if (account.auth) {
+        // Logged in — even if the username couldn't be read, you get Log out, never Log in.
+        const n = account.name;
+        card.append(
+          el('div', { class: 'cbc-account' }, avatar(n || '?'),
+            el('div', {}, el('div', { class: 'cbc-who' }, n ? showName(n) : 'Logged in'), sub(n ? (nicks[n.toLowerCase()] ? n + ' · logged in' : 'Logged in') : 'Your account'))),
+          el('div', { class: 'cbc-actions' },
+            n ? el('button', { class: 'cbc-btn', onclick: () => pushView('profile', n) }, 'My profile') : null,
+            el('button', { class: 'cbc-btn', onclick: () => pushView('editProfile') }, 'Edit profile'),
+            el('button', { class: 'cbc-btn cbc-danger', onclick: logout }, 'Log out')));
+      } else if (account.auth === false) {
+        card.append(
+          el('div', { class: 'cbc-account' }, el('span', { class: 'cbc-av', style: 'background:var(--cbc-border)' }, '?'),
+            el('div', {}, el('div', { class: 'cbc-who' }, 'Not logged in'), sub("You log in on Chaturbate's own page. The script never sees your password."))),
+          el('div', { class: 'cbc-actions' }, el('button', { class: 'cbc-btn cbc-acc', onclick: login }, 'Log in')));
+      } else if (account.checked && account.checkFailed) {
+        card.append(
+          el('div', { class: 'cbc-account' }, el('span', { class: 'cbc-av', style: 'background:var(--cbc-border)' }, '!'),
+            el('div', {}, el('div', { class: 'cbc-who' }, "Couldn't check your login"), sub('Check your connection, or log in again.'))),
+          el('div', { class: 'cbc-actions' },
+            el('button', { class: 'cbc-btn', onclick: async () => { account.checked = false; renderSettings(); await checkSession(); if (settingsEl) renderSettings(); } }, 'Try again'),
+            el('button', { class: 'cbc-btn cbc-acc', onclick: login }, 'Log in')));
+      } else {
+        card.append(el('div', { class: 'cbc-account' }, el('span', { class: 'cbc-av', style: 'background:var(--cbc-border)' }, '…'),
+          el('div', {}, el('div', { class: 'cbc-who' }, 'Checking your login…'))));
+        checkSession().then(() => { if (settingsEl && stack.length === 1) renderSettings(); });
+      }
+      body.append(card);
+
+      // Settings for the page you're on
+      const room = root.classList.contains('cbc-app') ? roomName() : '';
+      const dmUser = root.classList.contains('cbc-msgs') ? msgUser() : '';
+      if (dmUser) {
+        body.append(...group(`This conversation · ${showName(dmUser)}`,
+          item(`${showName(dmUser)}'s profile`, { onclick: () => pushView('profile', dmUser) }),
+          item('Nickname', { value: nicks[dmUser.toLowerCase()] || 'None', onclick: () => pushView('nickEdit', dmUser) }),
+          segItem('chatFont', 'Text size', [[13, 'S'], [15, 'M'], [17, 'L'], [20, 'XL']]),
+          item('Listen to their room', { desc: 'Opens their room with sound only, video hidden.', onclick: () => { closeSettings(); setWatching(''); setListening(dmUser); goApp(`/${dmUser}/`); } }),
+          item('Watch their video', { desc: 'Asks first, then opens their room with video on top and chat below.', onclick: () => { closeSettings(); watchRoom(dmUser); } }),
+          item('Search this chat', { onclick: () => { closeSettings(); dm.el && dm.el.querySelector('.cbc-dm-search-toggle').click(); } }),
+          item(dm.translate ? 'Stop translating' : 'Translate this chat', { desc: 'Shows a translation under their messages.', onclick: () => { dm.translate = !dm.translate; closeSettings(); dm.sig = ''; renderDm('keep'); if (dm.translate) translateDm(); } }),
+          item(dmPref(dmUser).muted ? 'Unmute chat' : 'Mute chat', { onclick: async () => { await setDmPref(dmUser, { muted: !dmPref(dmUser).muted }); renderSettings(); } }),
+          item(dmPref(dmUser).pinnedAt ? 'Unpin chat' : 'Pin chat', { desc: 'Pinned chats stay at the top of DMs.', onclick: async () => { await setDmPref(dmUser, dmPref(dmUser).pinnedAt ? { pinnedAt: 0 } : { pinnedAt: Date.now(), archivedAt: 0 }); renderSettings(); } }),
+          item('Export chat', { desc: 'Saves the whole conversation as a text file.', onclick: () => { closeSettings(); exportDm(); } }),
+          item('Open their room chat', { onclick: () => go(`/${dmUser}/`) }),
+          item('All messages', { onclick: () => go(inboxUrl()) })));
+      } else if (root.classList.contains('cbc-msgs')) {
+        body.append(...group('This page · Messages',
+          segItem('chatFont', 'Text size', [[13, 'S'], [15, 'M'], [17, 'L'], [20, 'XL']]),
+          item('Go to Following', { onclick: () => goHome('following') })));
+      } else if (room) {
+        const panelSettings = document.getElementById('settings-tab-default');
+        body.append(...group(`This chat · ${showName(room)}`,
+          item(`${showName(room)}'s profile`, { onclick: () => pushView('profile', room) }),
+          item('Nickname', { value: nicks[room.toLowerCase()] || 'None', onclick: () => pushView('nickEdit', room) }),
+          segItem('chatFont', 'Text size', [[13, 'S'], [15, 'M'], [17, 'L'], [20, 'XL']]),
+          item(audioOn() && !videoOn() ? '🎧 Stop listening' : '🎧 Listen (audio only)', { desc: 'Sound on, video hidden, for this room only.', onclick: () => { closeSettings(); toggleListen(); } }),
+          toggleItem('roomFilter', 'Only mentions & friends', 'Hides everything except messages that mention you or come from favourites.'),
+          toggleItem('hideChatImages', 'Hide pictures & GIFs in chat'),
+          toggleItem('hideNotices', 'Hide app notices', 'Tip menus, goal boards, bots.'),
+          toggleItem('privacy', 'Show video everywhere', 'Keeps video and pictures on across the site until you turn this off.', true),
+          panelSettings ? item('Chat settings', { desc: "Chaturbate's own options: font, colors, emoticons, sounds, ignored users.",
+            onclick: () => { closeSettings(); panelSettings.click(); } }) : null));
+      } else if (root.classList.contains('cbc-home')) {
+        body.append(...group('This page · Following',
+          segItem('followSort', 'Sort online people', [['name', 'Name'], ['viewers', 'Most watched']]),
+          toggleItem('showOffline', 'Show offline people'),
+          item('Refresh lists', { onclick: () => { loadFollowing(true); loadDms(true); } })));
+      } else {
+        body.append(...group('This page',
+          item('Go to Following', { onclick: () => goHome('following') })));
+      }
+
+      // Look: theme picker
+      const swatches = el('div', { class: 'cbc-themes' });
+      for (const [key, label, a, b, bg] of [['midnight', 'Midnight', '#7c5cff', '#b45cff', '#0f1020'], ['ocean', 'Ocean', '#14a8c9', '#3a7bff', '#0b1418'],
+        ['graphite', 'Graphite', '#0a84ff', '#0a84ff', '#111113'], ['light', 'Light', '#5b5bf0', '#8a5cf6', '#f5f6fb'], ['auto', 'Auto', '#f5f6fb', '#0f1020', '#7c5cff']]) {
+        swatches.append(el('button', { class: 'cbc-theme' + ((settings.theme || 'midnight') === key ? ' cbc-on' : ''), onclick: async () => { await updateSettings({ theme: key }); renderSettings(); } },
+          el('span', { class: 'cbc-swatch', style: `background:linear-gradient(135deg, ${a}, ${b}); box-shadow:0 0 0 4px ${bg}` }), label));
+      }
+      body.append(...group('Look', swatches));
+
+      // App settings
+      body.append(...group('App',
+        toggleItem('followingHome', 'Start on Following', 'The home page shows only the people you follow.'),
+        toggleItem('msgMode', 'Full-screen Messages', 'The Messages page fills the screen.'),
+        toggleItem('customDm', 'Our own DM screen', 'Conversations drawn by this app. Turn off to use Chaturbate\'s DM (in our colors).'),
+        toggleItem('dmStyle', 'Our DM design', 'Chat bubbles and colors in this app\'s style instead of Chaturbate\'s.'),
+        toggleItem('roomStyle', 'Our room chat design', 'Room chat in this app\'s style instead of Chaturbate\'s.'),
+        toggleItem('hideChatImages', 'Hide pictures & GIFs in chat', 'Removes custom emoticons, GIFs and banners. Regular emoji stay.'),
+        toggleItem('hideNotices', 'Hide app notices', 'Hides tip menus, goal boards and bot messages in rooms. Some room announcements use the same style and may be hidden too.'),
+        toggleItem('hideTips', 'Hide tip and token buttons', 'Removes tip buttons in rooms and the token button in DMs.'),
+        toggleItem('appMode', 'Chat-only rooms', 'Rooms open as a full-screen chat.'),
+        toggleItem('privacy', 'Hide video & pictures'),
+        toggleItem('showEmotes', 'Show emoticon pictures', 'Custom emoticons can be explicit.'),
+        toggleItem('safeTitle', 'Discreet tab title & icon', 'The tab says "Chat" with a chat-bubble icon. "Add to Home screen" saves it as "Chat" too.'),
+        toggleItem('discreetLogin', 'Plain pages', "Our own plain screens for sign in, password reset, signed out, page not found and My collection."),
+        item('Nicknames', { value: String(Object.keys(nicks).length), onclick: () => pushView('nicknames') }),
+        item('Accounts', { value: String(accounts.length), desc: 'Switch between your accounts.', onclick: () => { closeSettings(true); accountMenu(); } }),
+        item('Keyboard shortcuts', { desc: 'On a computer.', onclick: showShortcuts }),
+        item('Groups', { value: String(Object.keys(groups).length), onclick: () => pushView('groups') }),
+        item('Blocked people', { onclick: () => pushView('blocked') }),
+        item('Online history', { desc: 'Who came online and when (while this app was open).', onclick: () => pushView('history') }),
+        item('Quick replies', { value: String((settings.quickReplies || []).length), onclick: () => pushView('quickReplies') }),
+        item('Backup & move to another device', { onclick: () => pushView('backup') })));
+
+      // Chaturbate account settings
+      const loggedIn = !!account.auth;
+      body.append(...group('Chaturbate account',
+        item('Edit profile', { desc: 'About me, location, languages, wish list and more.', onclick: loggedIn ? () => pushView('editProfile') : login }),
+        item('Change password', { onclick: () => go('/auth/password_change/') }),
+        item('My collection', { desc: 'Photos, videos and shows you bought, as a plain list.', onclick: () => go('/my_collection/photo_videos/') }),
+        item('Change email', { onclick: () => go('/accounts/change_email') }),
+        item('Followers', { desc: 'People who follow you (opens the site page).', onclick: () => go('/accounts/followers/') }),
+        loggedIn ? item('Log out', { red: true, onclick: logout, right: el('span') }) : item('Log in', { onclick: login })));
+      body.append(note('Password, email and followers open on the normal site, with video and pictures still hidden.'));
+
+      const alertNames = Object.keys(alertList).sort();
+      const master = el('input', { type: 'checkbox', class: 'cbc-switch', checked: alertsReady(),
+        onchange: async (e) => { if (e.target.checked) await enableNotifications(); else await updateSettings({ notifyOn: false }); renderSettings(); } });
+      body.append(...group('Privacy',
+        toggleItem('quickHide', 'Quick hide', 'Double-tap the top bar to cover the screen with a clock. Double-tap again to come back.'),
+        toggleItem('shakeHide', 'Shake to hide', 'Shake the phone to do the same.'),
+        toggleItem('hidePreviews', 'Hide message previews', 'The DMs list shows "New message" instead of the text.'),
+        toggleItem('hideOnLeave', 'Hide in app switcher', 'The screen goes blank when you leave, so the recent-apps preview shows nothing.'),
+        item(settings.pinHash ? 'Change PIN' : 'App lock (PIN)', { desc: settings.pinHash ? 'App lock is on.' : 'Ask for a 4-digit PIN when the app opens.', onclick: () => pushView('pin') }),
+        settings.pinHash ? segItem('lockAfter', 'Lock after', [[0, 'Always'], [1, '1 min'], [5, '5 min'], [15, '15 min']]) : null,
+        settings.pinHash ? item('Turn off app lock', { red: true, right: el('span'), onclick: () => confirmDialog('Turn off app lock?', 'The app will open without a PIN.', 'Turn off', async () => { await updateSettings({ pinHash: '' }); renderSettings(); }) }) : null,
+        item('Hide screen now', { onclick: () => { closeSettings(true); showDecoy(); } })));
+      body.append(note('The PIN stops casual snooping on your phone. Anyone who can turn off the userscript can still see the site.'));
+
+      body.append(...group('Notifications',
+        el('label', { class: 'cbc-item' }, el('div', { class: 'cbc-grow' }, 'Browser notifications',
+          el('div', { class: 'cbc-desc' }, canNotify() ? (Notification.permission === 'denied' ? 'Blocked in this browser. Allow notifications for chaturbate.com in site settings.' : 'Only while a Chaturbate tab is open.') : 'Not supported in this browser.')), master),
+        toggleItem('notifyDms', 'New DMs', 'Notify when someone sends you a message.'),
+        toggleItem('plainNotify', 'Plain notifications', 'Just "New message" or "Someone is online", with no names.'),
+        toggleItem('quietOn', 'Quiet hours', 'No notifications during these hours.'),
+        settings.quietOn ? el('div', { class: 'cbc-item cbc-static' }, el('div', { class: 'cbc-grow' }, 'From'),
+          el('input', { type: 'time', class: 'cbc-input', style: 'width:auto', value: settings.quietFrom, onchange: (e) => updateSettings({ quietFrom: e.target.value }) }),
+          el('span', { style: 'color:var(--cbc-dim)' }, 'to'),
+          el('input', { type: 'time', class: 'cbc-input', style: 'width:auto', value: settings.quietTo, onchange: (e) => updateSettings({ quietTo: e.target.value }) })) : null,
+        alertNames.length ? alertNames.map((u) => item(showName(u), { desc: nicks[u] ? u : 'Alerts when they come online', right: el('button', { class: 'cbc-btn', onclick: async (e) => { e.stopPropagation(); await toggleAlert(u); renderSettings(); } }, 'Remove') }))
+          : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim); font-size:14px' }, 'No one yet. Tap ⋯ next to someone in Following → Notifications.')));
+      body.append(note('Notifications only say "Chat" and the nickname. They don\'t work on iPhone, or when the browser is closed.'));
+
+      body.append(...group('About',
+        item('Version', { value: VERSION }),
+        item('Copy snapshot for Claude', { desc: 'Page layout and app state for troubleshooting. No messages, names or pictures.', onclick: () => pushView('snapshot') }),
+        item('List diagnostics', { desc: 'Details to share if the Following list looks wrong.', onclick: () => pushView('debug') }),
+        item('Use the normal site', { desc: 'Turns off Start on Following and chat-only rooms.', onclick: async () => {
+          await updateSettings({ followingHome: false, appMode: false }); closeSettings(); } })));
+    },
+  };
+
+  VIEWS.nicknames = {
+    title: () => 'Nicknames',
+    render(body) {
+      collectNames(document.body);
+      const userInput = el('input', { type: 'text', class: 'cbc-input', placeholder: 'username', autocapitalize: 'off', autocomplete: 'off', spellcheck: false });
+      const nickInput = el('input', { type: 'text', class: 'cbc-input', placeholder: 'shows as…', autocomplete: 'off' });
+      const add = async () => { if (await setNick(userInput.value, nickInput.value)) renderSettings(); else userInput.focus(); };
+      body.append(...group('Add or change',
+        el('div', { class: 'cbc-field' }, el('label', {}, 'Username'), userInput),
+        el('div', { class: 'cbc-field' }, el('label', {}, 'Shows as'), nickInput,
+          el('div', { class: 'cbc-row-btns' }, el('button', { class: 'cbc-btn cbc-acc', onclick: add }, 'Save')))));
+      body.append(note('Only you see nicknames. They replace the name everywhere: lists, chat, notices and titles.'));
+
+      const entries = Object.entries(nicks).sort((a, b) => a[1].localeCompare(b[1]));
+      body.append(...group(`Your nicknames · ${entries.length}`,
+        entries.length ? entries.map(([u, n]) => item(n, { desc: u, onclick: () => pushView('nickEdit', u) }))
+          : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'No nicknames yet.')));
+
+      const people = [...seen.values()].reverse();
+      if (people.length) {
+        body.append(...group('People on this page', el('div', { class: 'cbc-chips' },
+          people.map((u) => el('button', { class: 'cbc-chip', onclick: () => pushView('nickEdit', u) }, nicks[u.toLowerCase()] ? `${nicks[u.toLowerCase()]} (${u})` : u)))));
+      }
+    },
+  };
+
+  VIEWS.nickEdit = {
+    title: (u) => `Nickname · ${u}`,
+    render(body, u) {
+      const input = el('input', { type: 'text', class: 'cbc-input', value: nicks[u.toLowerCase()] || '', placeholder: u, autocomplete: 'off' });
+      const save = async () => { await setNick(u, input.value); popView(); };
+      body.append(...group(null,
+        el('div', { class: 'cbc-field' }, el('label', {}, `Show ${u} as`), input,
+          el('div', { class: 'cbc-row-btns' },
+            el('button', { class: 'cbc-btn cbc-acc', onclick: save }, 'Save'),
+            nicks[u.toLowerCase()] ? el('button', { class: 'cbc-btn cbc-danger', onclick: async () => { await setNick(u, ''); popView(); } }, 'Remove') : null))));
+      body.append(note('Only you see this.'));
+      setTimeout(() => input.focus(), 50);
+    },
+  };
+
+  VIEWS.backup = {
+    title: () => 'Backup & move',
+    render(body) {
+      const box = el('textarea', { class: 'cbc-input cbc-mono', placeholder: 'Paste a backup here, then tap Import' });
+      const msg = el('div');
+      const show = (text, good) => { msg.textContent = ''; msg.append(el('div', { class: 'cbc-msg ' + (good ? 'cbc-good' : 'cbc-bad') }, text)); };
+      // The sync code is the same backup as one line of letters, easy to paste into a chat with yourself.
+      const doExport = async () => {
+        const data = { nicknames: nicks, favourites: favs, groups, notes: localNotes, quickReplies: settings.quickReplies, dmPrefs, accounts, alertList, settings: { ...settings, pinHash: '' } };
+        box.value = 'CHAT1:' + btoa(unescape(encodeURIComponent(JSON.stringify(data))));
+        box.select();
+        try { await navigator.clipboard.writeText(box.value); show('Sync code copied. On your other device open Backup & move and tap Paste & import.', true); }
+        catch (e) { show('Select the code above and copy it.', true); }
+      };
+      const doPaste = async () => {
+        try { box.value = await navigator.clipboard.readText(); }
+        catch (e) { show('Paste the code into the box above, then tap Import.', false); return; }
+        doImport();
+      };
+      const doImport = async () => {
+        try {
+          const raw = box.value.trim();
+          const data = raw.startsWith('CHAT1:') ? JSON.parse(decodeURIComponent(escape(atob(raw.slice(6))))) : JSON.parse(raw);
+          const incoming = data.nicknames || data;
+          let count = 0;
+          for (const [u, n] of Object.entries(incoming)) {
+            if (USER_RE.test(u) && typeof n === 'string' && n.trim()) { nicks[u.toLowerCase()] = n.trim(); count++; }
+          }
+          await saveNicks();
+          if (data.favourites && typeof data.favourites === 'object') { favs = { ...favs, ...data.favourites }; await store.set('favs', favs); }
+          if (data.groups && typeof data.groups === 'object') { groups = { ...groups, ...data.groups }; await store.set('groups', groups); }
+          if (data.notes && typeof data.notes === 'object') { localNotes = { ...localNotes, ...data.notes }; await store.set('notes', localNotes); }
+          if (data.dmPrefs && typeof data.dmPrefs === 'object') { dmPrefs = { ...dmPrefs, ...data.dmPrefs }; await store.set('dmPrefs', dmPrefs); }
+          if (data.alertList && typeof data.alertList === 'object') { alertList = { ...alertList, ...data.alertList }; await store.set('alertList', alertList); }
+          if (Array.isArray(data.accounts)) for (const a of data.accounts) if (a && USER_RE.test(a.name || '')) await rememberAccount(a.name);
+          if (data.settings && typeof data.settings === 'object') {
+            const { privacy, notifyOn, pinHash, ...rest } = data.settings; // video and notifications are only turned on by you, with a prompt
+            await updateSettings({ ...DEFAULTS, ...rest, privacy: settings.privacy, notifyOn: settings.notifyOn, pinHash: settings.pinHash });
+          }
+          show(`Imported ${count} nickname${count === 1 ? '' : 's'}.`, true);
+        } catch (e) { show("That doesn't look like a backup. Copy the whole text from Export.", false); }
+      };
+      body.append(...group('Sync between devices',
+        el('div', { class: 'cbc-pad' }, box, el('div', { class: 'cbc-row-btns' },
+          el('button', { class: 'cbc-btn cbc-acc', onclick: doExport }, 'Copy sync code'),
+          el('button', { class: 'cbc-btn', onclick: doPaste }, 'Paste & import'),
+          el('button', { class: 'cbc-btn', onclick: doImport }, 'Import')))));
+      body.append(msg, note('Moves nicknames, favourites, groups, notes, pinned/muted chats, notification picks, saved account names and settings. Never passwords, PIN or video settings. Copy on one device, then Paste & import on the other.'));
+    },
+  };
+
+  // Troubleshooting snapshot: the page's structure, sizes and our state, with no messages,
+  // usernames or pictures, so it can be pasted into a chat safely.
+  function buildSnapshot() {
+    const names = new Set([account.name, roomName(), msgUser(), ...seen.keys(), ...Object.keys(nicks)].filter(Boolean).map((n) => String(n).toLowerCase()));
+    const scrub = (str) => String(str || '').replace(/[a-z0-9_]{3,60}/gi, (w) => (names.has(w.toLowerCase()) ? '<user>' : w));
+    const rect = (e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height), vis: cs.visibility, disp: cs.display, pos: cs.position, z: cs.zIndex }; };
+    const keys = ['#cbc-bar', '#cbc-tabs', '#cbc-home', '#cbc-dm', '#cbc-settings', '#messaging-container', '[data-testid="inbox"]', '[data-testid="dm-input"]', '#ChatTabContainer',
+      '#mobile-room-root', '#portrait-contents', '#basePlayer', '#mobileVideoControls', '[data-testid="chat-input"]', '[data-testid="send-button"]', '[data-testid="video-container"]', 'video',
+      '#static-header', '#base', '#main', '[data-testid="virtual-list"]'];
+    const elements = {};
+    for (const k of keys) { const all = [...document.querySelectorAll(k)]; if (all.length) elements[k] = all.slice(0, 3).map(rect); }
+    let count = 0;
+    const semantic = (c) => c.length < 40 && !/^[A-Za-z0-9_-]{18,22}$/.test(c);
+    const outline = (node, depth) => {
+      if (count > 450 || depth > 8) return null;
+      count++;
+      const cs = getComputedStyle(node);
+      const label = node.tagName.toLowerCase() + (node.id ? '#' + scrub(node.id) : '') + (node.dataset && node.dataset.testid ? '[' + scrub(node.dataset.testid) + ']' : '')
+        + [...node.classList].filter(semantic).slice(0, 3).map((c) => '.' + c).join('')
+        + (cs.position === 'fixed' || cs.position === 'absolute' ? ' {' + cs.position + '}' : '') + (cs.display === 'none' ? ' {hidden}' : '');
+      const kids = [...node.children].filter((k) => !/^(SCRIPT|STYLE|LINK|META|svg|SVG|PATH|NOSCRIPT)$/.test(k.tagName)).map((k) => outline(k, depth + 1)).filter(Boolean);
+      return kids.length ? { [label]: kids } : label;
+    };
+    const paints = (performance.getEntriesByType && performance.getEntriesByType('paint')) || [];
+    const fcp = paints.find((p) => p.name === 'first-contentful-paint') || paints[0];
+    return JSON.stringify({
+      version: VERSION, when: new Date().toISOString(), browser: navigator.userAgent.replace(/\(([^)]*)\)/, (m, inner) => '(' + inner.split(';').slice(0, 2).join(';') + ')'),
+      screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, keyboard: getComputedStyle(root).getPropertyValue('--cbc-kb').trim() },
+      page: { path: scrub(location.pathname), params: [...new URLSearchParams(location.search).keys()], phoneSite: isPhoneSite(), title: document.title === 'Chat' || /^Chat · /.test(document.title) ? 'ours' : 'site' },
+      app: { classes: [...root.classList].filter((c) => c.startsWith('cbc-')), loggedIn: account.auth, dm: { open: !!dm.user, loaded: dm.loaded, failed: dm.failed, count: dm.messages.size },
+        lists: { following: following.online.length + '/' + following.offline.length, dms: dms.threads.length }, settings: Object.fromEntries(Object.entries(settings).filter(([k]) => k !== 'nicknames')) },
+      timing: { scriptStartMs: timing.start, ourViewMs: timing.view || null, firstPaintMs: fcp ? Math.round(fcp.startTime) : null,
+        startedLate: fcp ? timing.start > fcp.startTime : null },
+      elements, outline: outline(document.body, 0),
+    }, null, 1);
+  }
+
+  VIEWS.snapshot = {
+    title: () => 'Snapshot for Claude',
+    render(body) {
+      const text = buildSnapshot();
+      const box = el('textarea', { class: 'cbc-input cbc-mono', value: text, readOnly: true, style: 'min-height:240px' });
+      const msg = el('div');
+      const copy = async () => {
+        box.select();
+        try { await navigator.clipboard.writeText(text); } catch (e) { try { document.execCommand('copy'); } catch (err) { /* ignore */ } }
+        msg.textContent = ''; msg.append(el('div', { class: 'cbc-msg cbc-good' }, 'Copied. Paste it into your chat with Claude.'));
+      };
+      body.append(...group('What happened on this page', el('div', { class: 'cbc-pad' }, box, el('div', { class: 'cbc-row-btns' }, el('button', { class: 'cbc-btn cbc-acc', onclick: copy }, 'Copy')))));
+      body.append(msg, note('Open this on the page that looks wrong (☰ → About), then Copy. It contains layout and settings only: no messages, usernames or pictures.'));
+    },
+  };
+
+  VIEWS.personGroups = {
+    title: (u) => `Groups · ${showName(u)}`,
+    render(body, u) {
+      const names = Object.keys(groups).sort();
+      const input = el('input', { type: 'text', class: 'cbc-input', placeholder: 'New group, e.g. Close friends', maxLength: 30 });
+      const add = async () => { const g = input.value.trim(); if (!g) return; groups[g] = [...new Set([...(groups[g] || []), u.toLowerCase()])]; await saveGroups(); renderSettings(); };
+      body.append(...group(`${showName(u)} is in`, names.length ? names.map((g) => {
+        const cb = el('input', { type: 'checkbox', class: 'cbc-switch', checked: inGroup(g, u), onchange: async (e) => {
+          const k = u.toLowerCase(); groups[g] = e.target.checked ? [...new Set([...(groups[g] || []), k])] : (groups[g] || []).filter((x) => x !== k); await saveGroups(); } });
+        return el('label', { class: 'cbc-item' }, el('div', { class: 'cbc-grow' }, g, el('div', { class: 'cbc-desc' }, `${(groups[g] || []).length} people`)), cb);
+      }) : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'No groups yet. Create one below.')));
+      body.append(...group('New group', el('div', { class: 'cbc-field' }, input, el('div', { class: 'cbc-row-btns' }, el('button', { class: 'cbc-btn cbc-acc', onclick: add }, `Create and add ${showName(u)}`)))));
+    },
+  };
+
+  VIEWS.groups = {
+    title: () => 'Groups',
+    render(body) {
+      const names = Object.keys(groups).sort();
+      body.append(...group(`Your groups · ${names.length}`, names.length ? names.map((g) => item(g, {
+        desc: (groups[g] || []).map(showName).join(', ') || 'Empty',
+        right: el('button', { class: 'cbc-btn cbc-danger', onclick: (e) => { e.stopPropagation(); confirmDialog(`Delete "${g}"?`, 'The people stay; only the group is removed.', 'Delete', async () => { delete groups[g]; await saveGroups(); renderSettings(); }); } }, 'Delete') }))
+        : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'No groups yet.')));
+      body.append(note('Add people to groups from the ⋯ menu next to their name. Groups show as filters at the top of Following and DMs.'));
+    },
+  };
+
+  VIEWS.blocked = {
+    title: () => 'Blocked people',
+    render(body) {
+      const holder = el('div', {}, el('div', { class: 'cbc-empty' }, 'Loading…'));
+      body.append(holder, note("This is Chaturbate's ignore list: you don't see these people's messages, and they aren't told."));
+      loadBlocked(true).then((set) => {
+        holder.textContent = '';
+        const list = [...set].sort();
+        holder.append(...group(`Blocked · ${list.length}`, list.length ? list.map((u) => item(showName(u), { desc: nicks[u] ? u : null,
+          right: el('button', { class: 'cbc-btn', onclick: async (e) => { e.stopPropagation(); if (await setBlocked(u, false)) renderSettings(); } }, 'Unblock') }))
+          : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'Nobody is blocked.')));
+      });
+    },
+  };
+
+  VIEWS.history = {
+    title: () => 'Online history',
+    render(body) {
+      let onlyFav = false;
+      const holder = el('div');
+      const draw = () => {
+        holder.textContent = '';
+        const rows = [...onlineLog].reverse().filter((x) => !onlyFav || isFav(x.u));
+        if (!rows.length) { holder.append(el('div', { class: 'cbc-empty' }, onlineLog.length ? 'Nothing for favourites yet.' : 'Nothing yet. It fills in while the app is open.')); return; }
+        let day = '';
+        let box = null;
+        for (const x of rows.slice(0, 300)) {
+          const d = dayLabel(x.t);
+          if (d !== day) { day = d; box = el('div', { class: 'cbc-group' }); holder.append(el('div', { class: 'cbc-gtitle' }, d), box); }
+          box.append(el('div', { class: 'cbc-log-row' }, el('span', { class: 'cbc-t' }, new Date(x.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+            el('span', {}, el('b', {}, showName(x.u)), x.on ? ' came online' : ' went offline')));
+        }
+      };
+      const sw = el('input', { type: 'checkbox', class: 'cbc-switch', onchange: (e) => { onlyFav = e.target.checked; draw(); } });
+      body.append(...group(null, el('label', { class: 'cbc-item' }, el('div', { class: 'cbc-grow' }, 'Only favourites'), sw)));
+      body.append(holder, note('Recorded only while this app is open on one of your devices, from your Following list. Kept for 7 days.'));
+      draw();
+    },
+  };
+
+  VIEWS.notes = {
+    title: (u) => `Notes · ${showName(u)}`,
+    render(body, u) {
+      const box = el('textarea', { class: 'cbc-input', placeholder: 'Write a private note… (only you see it)', style: 'min-height:200px; font-size:16px', maxLength: 2000 });
+      box.disabled = true;
+      const msg = el('div');
+      const save = async () => {
+        saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
+        const synced = await saveNote(u, box.value);
+        saveBtn.disabled = false; saveBtn.textContent = 'Save';
+        msg.textContent = '';
+        msg.append(el('div', { class: 'cbc-msg ' + (synced ? 'cbc-good' : 'cbc-bad') }, synced ? 'Saved to your Chaturbate notes.' : "Saved on this device. Couldn't reach Chaturbate's notes right now."));
+      };
+      const saveBtn = el('button', { class: 'cbc-btn cbc-acc', onclick: save }, 'Save');
+      body.append(...group(null, el('div', { class: 'cbc-pad' }, box,
+        el('div', { class: 'cbc-row-btns' }, saveBtn, el('button', { class: 'cbc-btn', onclick: () => { box.value = ''; box.focus(); } }, 'Clear')))));
+      body.append(msg, note('Notes are private. They are saved to your Chaturbate account notes, with a copy on this device.'));
+      getNote(u).then((t) => { box.value = t; box.disabled = false; box.focus(); });
+    },
+  };
+
+  VIEWS.quickReplies = {
+    title: () => 'Quick replies',
+    render(body) {
+      const list = settings.quickReplies || [];
+      const input = el('input', { type: 'text', class: 'cbc-input', placeholder: 'New quick reply', maxLength: 200 });
+      const add = async () => { const t = input.value.trim(); if (!t) return; await updateSettings({ quickReplies: [...list, t] }); if (dm.fillQr) dm.fillQr(); renderSettings(); };
+      body.append(...group('Add', el('div', { class: 'cbc-field' }, input, el('div', { class: 'cbc-row-btns' }, el('button', { class: 'cbc-btn cbc-acc', onclick: add }, 'Add')))));
+      body.append(...group(`Your quick replies · ${list.length}`, list.length ? list.map((t, i) => item(t, { right: el('button', { class: 'cbc-btn',
+        onclick: async (e) => { e.stopPropagation(); await updateSettings({ quickReplies: list.filter((_, j) => j !== i) }); if (dm.fillQr) dm.fillQr(); renderSettings(); } }, 'Remove') }))
+        : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'None yet.')));
+      body.append(note('In a conversation, tap ⚡ to pick one. It fills the message box so you can edit before sending.'));
+    },
+  };
+
+  VIEWS.pin = {
+    title: () => (settings.pinHash ? 'Change PIN' : 'Set a PIN'),
+    render(body) {
+      let first = '';
+      const label = el('div', { style: 'text-align:center; font-size:17px; font-weight:600; margin:14px 0 16px' }, 'Choose a 4-digit PIN');
+      const k = keypad(async (pin, wrong) => {
+        if (!first) { first = pin; label.textContent = 'Enter it again'; k.reset(); return; }
+        if (pin !== first) { first = ''; label.textContent = "PINs didn't match. Choose a 4-digit PIN"; wrong(); return; }
+        await updateSettings({ pinHash: await hashPin(pin) });
+        markActive();
+        toast('App lock is on.');
+        popView();
+      });
+      body.append(el('div', { style: 'display:flex; flex-direction:column; align-items:center; padding:10px 0 20px' }, label, k.dots, k.pad));
+    },
+  };
+
+  VIEWS.debug = {
+    title: () => 'List diagnostics',
+    render(body) {
+      const d = { version: VERSION, account: account.name ? 'logged in' : String(account.auth), ...following.debug };
+      body.append(...group(null, ...Object.entries(d).map(([k, v]) => el('div', { class: 'cbc-kv' }, el('div', { class: 'cbc-k' }, k), el('div', { class: 'cbc-v' }, String(v))))));
+      body.append(note('No usernames are included here, so it is safe to share.'));
+    },
+  };
+
+  // ---------- profiles ----------
+  const PROFILE_SKIP = /(url|img|image|photo|video|thumb|avatar|_id$|^id$|uid|token|hash|csrf|html$|^is_|^can_|^has_|^show_|social|icon|pic)/i;
+  const prettyKey = (k) => k.replace(/_/g, ' ').replace(/\b\w/, (c) => c.toUpperCase());
+  const plainText = (v) => {
+    if (Array.isArray(v)) return v.map(plainText).filter(Boolean).join(', ');
+    if (v && typeof v === 'object') return '';
+    const s = String(v ?? '').trim();
+    if (!/[<&]/.test(s)) return s;
+    return (new DOMParser().parseFromString(s, 'text/html').body.textContent || '').trim();
+  };
+
+  VIEWS.profile = {
+    title: (u) => showName(u),
+    render(body, u) {
+      const isMe = account.name && u.toLowerCase() === account.name.toLowerCase();
+      body.append(el('div', { class: 'cbc-group' },
+        el('div', { class: 'cbc-account' }, avatar(u),
+          el('div', {}, el('div', { class: 'cbc-who' }, showName(u)), lastSeenText(u) ? el('div', { style: 'color:var(--cbc-dim);font-size:13px' }, lastSeenText(u)) : null, nicks[u.toLowerCase()] ? el('div', { style: 'color:var(--cbc-dim);font-size:13px' }, u) : null)),
+        el('div', { class: 'cbc-actions' },
+          isMe ? el('button', { class: 'cbc-btn cbc-acc', onclick: () => pushView('editProfile') }, 'Edit profile')
+            : el('button', { class: 'cbc-btn cbc-acc', onclick: () => goApp(dmUrl(u)) }, 'Message'),
+          isMe ? null : el('button', { class: 'cbc-btn', onclick: () => goApp(`/${u}/`) }, 'Room chat'),
+          el('button', { class: 'cbc-btn', onclick: () => pushView('nickEdit', u) }, 'Nickname'),
+          isMe ? null : el('button', { class: 'cbc-btn', onclick: async () => { await toggleFav(u); renderSettings(); } }, isFav(u) ? '★ Favourite' : '☆ Favourite'),
+          isMe ? null : el('button', { class: 'cbc-btn', onclick: () => pushView('notes', u) }, '📝 Notes'),
+          isMe ? null : el('button', { class: 'cbc-btn', onclick: async () => { await toggleAlert(u); renderSettings(); } }, alertList[u.toLowerCase()] ? '🔔 On' : '🔕 Alerts'))));
+      if (!isMe) {
+        const noteBox = el('div');
+        body.append(noteBox);
+        getNote(u).then((t) => { if (t) noteBox.append(...group('Your note', el('button', { class: 'cbc-item', onclick: () => pushView('notes', u) }, el('div', { class: 'cbc-grow', style: 'white-space:pre-wrap' }, t.slice(0, 400)), el('span', { class: 'cbc-chev' }, '›')))); });
+      }
+      const holder = el('div', {}, el('div', { class: 'cbc-empty' }, 'Loading profile…'));
+      body.append(holder);
+      getJSON(`/api/biocontext/${encodeURIComponent(u)}/`).then((data) => {
+        holder.textContent = '';
+        const rows = [];
+        let about = '';
+        for (const [k, v] of Object.entries(data || {})) {
+          if (PROFILE_SKIP.test(k) || typeof v === 'boolean') continue;
+          const text = plainText(v);
+          if (!text || text === 'null' || text === 'undefined') continue;
+          if (/about_me|bio$/i.test(k)) { about = text; continue; }
+          rows.push(el('div', { class: 'cbc-kv' }, el('div', { class: 'cbc-k' }, prettyKey(k)), el('div', { class: 'cbc-v' }, text.slice(0, 600))));
+        }
+        if (about) holder.append(...group('About', el('div', { class: 'cbc-pad', style: 'white-space:pre-wrap' }, about.slice(0, 3000))));
+        holder.append(...group('Details', rows.length ? rows : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'No details.')));
+        holder.append(note('Pictures and videos from the profile are not shown.'));
+      }).catch(() => {
+        holder.textContent = '';
+        holder.append(el('div', { class: 'cbc-empty' }, "Couldn't load this profile."));
+      });
+    },
+  };
+
+  // The edit form comes from the site as a list of fields; we draw our own version of it and send
+  // back exactly the fields it asked for. If anything is wrong the site rejects the whole save.
+  VIEWS.editProfile = {
+    title: () => 'Edit profile',
+    render(body) {
+      const holder = el('div', {}, el('div', { class: 'cbc-empty' }, 'Loading your profile…'));
+      body.append(holder);
+      getJSON('/api/ts/accounts/editbio/').then((data) => buildProfileForm(holder, data)).catch((e) => {
+        holder.textContent = '';
+        holder.append(el('div', { class: 'cbc-empty' }, e.status === 401 || e.status === 403 ? 'Log in to edit your profile.' : "Couldn't load the profile editor.",
+          el('br'), account.name ? el('button', { class: 'cbc-btn', onclick: () => go(`/b/${account.name}/`) }, 'Edit on the site instead') : null));
+      });
+    },
+  };
+
+  function choiceList(f) {
+    return (f.choices || []).map((c) => (Array.isArray(c) ? { value: c[0], label: c[1] } : { value: c.value, label: c.label ?? c.value }));
+  }
+
+  function buildProfileForm(holder, data) {
+    holder.textContent = '';
+    const schema = (data && data.schema) || {};
+    const fields = schema.fields || {};
+    const order = (schema.field_order && schema.field_order.length ? schema.field_order
+      : (schema.fieldsets || []).flatMap((fs) => fs.fields).concat(Object.keys(fields))).filter((n, i, a) => fields[n] && a.indexOf(n) === i);
+    const initial = data.initial || {};
+    const getters = []; // each returns [[name, value], …] to send
+    const errorBoxes = {};
+    const rows = [];
+    let blocked = false;
+
+    for (const name of order) {
+      const f = { name, ...fields[name] };
+      const label = f.labelText || f.label || prettyKey(name);
+      const errBox = el('div', { class: 'cbc-err' });
+      errorBoxes[name] = errBox;
+      const help = f.helpText ? el('div', { class: 'cbc-help' }, plainText(f.helpText)) : null;
+      const dv = initial[name] !== undefined ? initial[name] : f.defaultValue; // current value, wherever the site puts it
+      let control;
+      switch (f.fieldType) {
+        case 'CharField':
+        case 'EmailField':
+        case 'IntegerField':
+        case 'DecimalField': {
+          const multi = f.fieldType === 'CharField' && f.maxLength === undefined;
+          control = multi ? el('textarea', { value: dv ?? '' })
+            : el('input', { type: f.fieldType === 'EmailField' ? 'email' : /Integer|Decimal/.test(f.fieldType) ? 'number' : 'text', value: dv ?? '', maxLength: f.maxLength || undefined });
+          if (f.disabled) control.disabled = true;
+          else getters.push(() => [[name, control.value]]);
+          break;
+        }
+        case 'BooleanField':
+        case 'NullBooleanField': {
+          control = el('input', { type: 'checkbox', class: 'cbc-switch', checked: dv === true || /^true$/i.test(String(dv)) });
+          if (f.disabled) control.disabled = true;
+          else getters.push(() => (control.checked ? [[name, 'on']] : []));
+          break;
+        }
+        case 'ChoiceField':
+        case 'TypedChoiceField': {
+          control = el('select', {}, choiceList(f).map((c) => el('option', { value: String(c.value), selected: String(c.value) === String(dv ?? '') }, plainText(c.label))));
+          if (f.disabled) control.disabled = true;
+          else getters.push(() => [[name, control.value]]);
+          break;
+        }
+        case 'MultiSelectFormField':
+        case 'TypedMultipleChoiceField': {
+          const current = new Set((Array.isArray(dv) ? dv : String(dv ?? '').split(',')).map((v) => String(v).trim()).filter(Boolean));
+          const boxes = choiceList(f).map((c) => {
+            const cb = el('input', { type: 'checkbox', value: String(c.value), checked: current.has(String(c.value)), disabled: !!f.disabled });
+            return [cb, el('label', {}, cb, plainText(c.label))];
+          });
+          control = el('div', { class: 'cbc-checks' }, boxes.map((b) => b[1]));
+          if (!f.disabled) getters.push(() => boxes.filter(([cb]) => cb.checked).map(([cb]) => [name, cb.value]));
+          break;
+        }
+        case 'DateField': {
+          // Shown read-only; the current date is sent back unchanged.
+          const parts = ['day', 'month', 'year'].map((p) => initial[`${name}__${p}`] ?? f[p]);
+          control = el('div', { style: 'color:var(--cbc-dim)' }, parts.filter((p) => p != null).join(' / ') || 'Not set', ' (change it on the site)');
+          getters.push(() => ['day', 'month', 'year'].map((p, i) => [`${name}__${p}`, parts[i] ?? '']));
+          break;
+        }
+        case 'NoReCaptchaField':
+          blocked = true;
+          control = el('div', { style: 'color:var(--cbc-dim)' }, 'This form needs a CAPTCHA, so it has to be saved on the site.');
+          break;
+        default:
+          // Unknown field type: keep its current value so saving never wipes it.
+          control = el('div', { style: 'color:var(--cbc-dim)' }, plainText(dv) || '—');
+          if (dv != null && !f.disabled) getters.push(() => [[name, String(dv)]]);
+      }
+      rows.push(el('div', { class: 'cbc-field' }, el('label', {}, plainText(label), f.required ? ' *' : ''), control, help, errBox));
+    }
+
+    if (!rows.length) {
+      holder.append(el('div', { class: 'cbc-empty' }, "The site didn't send any editable fields.",
+        el('br'), account.name ? el('button', { class: 'cbc-btn', onclick: () => go(`/b/${account.name}/`) }, 'Edit on the site instead') : null));
+      return;
+    }
+
+    const msg = el('div');
+    const saveBtn = el('button', { class: 'cbc-btn cbc-acc', style: 'width:100%; padding:12px; margin-top:14px', disabled: blocked });
+    saveBtn.textContent = 'Save profile';
+    saveBtn.addEventListener('click', async () => {
+      msg.textContent = '';
+      Object.values(errorBoxes).forEach((b) => { b.textContent = ''; });
+      const form = new FormData();
+      form.append('csrfmiddlewaretoken', getCookie('csrftoken'));
+      for (const g of getters) for (const [k, v] of g()) form.append(k, v);
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+      try {
+        const r = await request('POST', '/api/ts/accounts/editbio/', { body: form });
+        if (r.ok) {
+          msg.append(el('div', { class: 'cbc-msg cbc-good' }, 'Saved.'));
+        } else {
+          let shown = false;
+          try {
+            const err = JSON.parse(r.text);
+            if (err.throttle_error) { msg.append(el('div', { class: 'cbc-msg cbc-bad' }, plainText(err.throttle_error))); shown = true; }
+            for (const [k, v] of Object.entries(err.errors || {})) {
+              const text = plainText(Array.isArray(v) ? v.map((x) => (x && x.message) || x) : v);
+              if (errorBoxes[k]) errorBoxes[k].textContent = text;
+              else msg.append(el('div', { class: 'cbc-msg cbc-bad' }, text));
+              shown = true;
+            }
+          } catch (e) { /* not JSON */ }
+          if (!shown) msg.append(el('div', { class: 'cbc-msg cbc-bad' }, r.status === 403 ? "The site didn't accept the save from here (this happens in some browsers). Nothing was changed." : `Couldn't save (error ${r.status}). Nothing was changed.`,
+            account.name ? el('div', { style: 'margin-top:8px' }, el('button', { class: 'cbc-btn', onclick: () => go(`/b/${account.name}/`) }, 'Edit on the site instead')) : null));
+          else msg.prepend(el('div', { class: 'cbc-msg cbc-bad' }, 'Not saved. Fix the marked fields and try again.'));
+        }
+      } catch (e) {
+        msg.append(el('div', { class: 'cbc-msg cbc-bad' }, "Couldn't reach the site. Nothing was changed."));
+      }
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save profile';
+    });
+
+    holder.append(el('div', { class: 'cbc-group' }, rows), saveBtn, msg,
+      note('Pictures and videos are managed on the site.'));
+  }
+
+  document.addEventListener('click', (e) => {
+    const back = e.target.closest && e.target.closest('#messaging-container [data-testid="close-button"]');
+    if (!back || !root.classList.contains('cbc-msgs') || !settings.followingHome) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    goHome('dms');
+  }, true);
+
+  // ---------- keyboard shortcuts (computer) ----------
+  function showShortcuts() {
+    const row = (k, t) => el('div', { style: 'display:flex; justify-content:space-between; gap:12px; padding:6px 0' }, el('span', {}, t), el('span', {}, k.map((x) => el('span', { class: 'cbc-kbd', style: 'margin-left:4px' }, x))));
+    const close = () => wrap.remove();
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      el('div', { id: 'cbc-dialog' }, el('h3', {}, 'Keyboard shortcuts'),
+        row(['/'], 'Search'), row(['1'], 'Following'), row(['2'], 'DMs'), row(['3'], 'Settings'), row(['Esc'], 'Close / go back'),
+        row(['Ctrl', 'Enter'], 'Send message'), row(['Enter'], 'Send (Shift+Enter: new line)'), row(['?'], 'This list'),
+        el('div', { class: 'cbc-row-btns' }, el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Close'))));
+    openDialog(wrap);
+  }
+  document.addEventListener('keydown', (e) => {
+    const typing = e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]');
+    if (e.key === 'Escape') {
+      const d = document.getElementById('cbc-dialog-wrap');
+      if (d) { const c = d.querySelector('[data-cbc-cancel]'); if (c) c.click(); else d.remove(); return; }
+      if (typing) { e.target.blur(); return; }
+      if (root.classList.contains('cbc-decoyed')) return;
+      if (settingsEl && !(settingsEl.classList.contains('cbc-in-tab') && stack.length === 1)) { popView(); return; }
+      if (dm.el && dm.el.classList.contains('cbc-searching')) { dm.el.querySelector('.cbc-dm-search-toggle').click(); return; }
+      if (root.classList.contains('cbc-dm-user') || root.classList.contains('cbc-app')) goHome(root.classList.contains('cbc-dm-user') ? 'dms' : undefined);
+      return;
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey || root.classList.contains('cbc-locked') || root.classList.contains('cbc-decoyed')) return;
+    const home = root.classList.contains('cbc-home');
+    if (e.key === '/') {
+      e.preventDefault();
+      if (home && homeTab !== 'settings') homeEl.querySelector('.cbc-search input').focus();
+      else if (root.classList.contains('cbc-customdm') && dm.el && !dm.el.classList.contains('cbc-searching')) dm.el.querySelector('.cbc-dm-search-toggle').click();
+    } else if (home && ['1', '2', '3'].includes(e.key)) setTab(['following', 'dms', 'settings'][Number(e.key) - 1]);
+    else if (e.key === '?') showShortcuts();
+  });
+
+  // ---------- watch the page ----------
+  // Marks room chat lines that mention you (cbc-hl-me) or come from a favourite (cbc-hl-fav).
+  // Runs before nicknames are applied, so it sees the real names.
+  function highlightRoom(node) {
+    if (!node || node.nodeType !== 1 || !(roomName())) return;
+    const me = (account.name || '').toLowerCase();
+    const msgs = node.matches && node.matches('[data-testid="chat-message"]') ? [node] : node.querySelectorAll ? node.querySelectorAll('[data-testid="chat-message"]') : [];
+    for (const m of msgs) {
+      if (m.dataset.cbcHl || !m.closest('#ChatTabContainer, #mobile-room-root')) continue;
+      m.dataset.cbcHl = '1';
+      const nameEl = m.querySelector('[data-testid="chat-message-username"], .username');
+      const sender = (m.getAttribute('data-nick') || (nameEl && nameEl.textContent) || '').replace(/[:\s]+$/, '').trim();
+      const textEl = m.querySelector('[data-testid="chat-message-text"]');
+      const text = (textEl ? (textEl.getAttribute('data-original-message') || textEl.textContent) : m.textContent || '').toLowerCase();
+      if (me && sender.toLowerCase() !== me && new RegExp('(^|[^a-z0-9_])@?' + me + '(?![a-z0-9_])').test(text)) m.classList.add('cbc-hl-me');
+      if (sender && isFav(sender)) m.classList.add('cbc-hl-fav');
+    }
+  }
+  let lastAccountRead = 0;
+  // The site changes pages without reloading. Re-apply our view as soon as the address changes,
+  // so leaving a room where you showed video hides it right away.
+  let lastUrl = location.href;
+  function checkUrl() {
+    if (location.href === lastUrl) return false;
+    lastUrl = location.href;
+    if (watching && watching.toLowerCase() !== roomName().toLowerCase()) setWatching('');
+    if (listening && listening.toLowerCase() !== roomName().toLowerCase()) setListening('');
+    document.querySelectorAll('[data-cbc-video]').forEach((e) => e.removeAttribute('data-cbc-video'));
+    applyMode();
+    const ours = ['cbc-home', 'cbc-app', 'cbc-msgs'].some((c) => root.classList.contains(c));
+    const shouldBeOurs = (settings.followingHome && isHomePath()) || (settings.msgMode && isMessagesPath()) || (settings.appMode && roomName());
+    if (!ours && shouldBeOurs && fellBack !== location.pathname + location.search) {
+      root.classList.add('cbc-cloak');
+      setTimeout(() => { if (!['cbc-home', 'cbc-app', 'cbc-msgs'].some((c) => root.classList.contains(c))) uncloak(); }, isMessagesPath() ? 8000 : 3500);
+    }
+    return true;
+  }
+  const pending = new Set();
+  let scheduled = false;
+  function flush() {
+    scheduled = false;
+    checkUrl();
+    const nodes = [...pending];
+    pending.clear();
+    for (const n of nodes) {
+      if (!n.isConnected) continue;
+      highlightRoom(n.nodeType === 1 ? n : null);
+      scanNicks(n);
+      if (!videoOn() && !audioOn() && n.nodeType === 1) {
+        if (n instanceof HTMLVideoElement) silence(n);
+        else n.querySelectorAll && n.querySelectorAll('video').forEach(silence);
+      }
+    }
+    if (!account.name && account.auth !== false && Date.now() - lastAccountRead > 2000) { lastAccountRead = Date.now(); if (readAccountFromPage()) renderAccountLine(); }
+    const canTakeOver = fellBack !== location.pathname + location.search;
+    if (canTakeOver && settings.appMode && roomName() && !root.classList.contains('cbc-app') && findPanel()) applyMode();
+    if (canTakeOver && settings.msgMode && isMessagesPath() && !root.classList.contains('cbc-msgs') && document.getElementById('messaging-container')) applyMode();
+    if (root.classList.contains('cbc-watch') && !document.querySelector('[data-cbc-video]')) placeVideo();
+    applyTitle();
+  }
+  const observer = new MutationObserver((muts) => {
+    for (const m of muts) {
+      if (isOurs(m.target)) continue;
+      if (m.type === 'characterData') pending.add(m.target);
+      else m.addedNodes.forEach((n) => pending.add(n));
+    }
+    if (pending.size && !scheduled) { scheduled = true; requestAnimationFrame(flush); }
+  });
+
+  async function start() {
+    settings = { ...DEFAULTS, ...(await store.get('settings', {})) };
+    if (watching && watching.toLowerCase() !== roomName().toLowerCase()) setWatching('');
+    if (listening && listening.toLowerCase() !== roomName().toLowerCase()) setListening('');
+    nicks = await store.get('nicknames', {});
+    alertList = await store.get('alertList', {});
+    favs = await store.get('favs', {});
+    dmPrefs = await store.get('dmPrefs', {});
+    dm.drafts = await store.get('drafts', {});
+    groups = await store.get('groups', {});
+    accounts = await store.get('accounts', []);
+    onlineLog = await store.get('onlineLog', []);
+    localNotes = await store.get('notes', {});
+    alertState = { ...alertState, ...(await store.get('alertState', {})) };
+    loadVia = await store.get('loadVia', 'page');
+    const [cf, cd] = await Promise.all([store.get('cache:following', null), store.get('cache:dms', null)]);
+    // Use saved lists only if they belong to whoever this page says is logged in.
+    readAccountFromPage();
+    const mine = (c) => c && account.auth !== false && (!account.name || !c.user || c.user.toLowerCase() === account.name.toLowerCase());
+    if (mine(cf) && Array.isArray(cf.online)) Object.assign(following, { online: cf.online, offline: cf.offline || [], note: cf.note || '', at: cf.at || 0, loaded: true });
+    if (following.loaded) following.debug = { source: 'saved copy', savedAt: new Date(following.at).toLocaleString(), online: following.online.length, offline: following.offline.length };
+    if (mine(cd) && Array.isArray(cd.threads)) Object.assign(dms, { threads: cd.threads, at: cd.at || 0, loaded: true });
+    buildNickRe();
+    const ready = () => {
+      if (!document.getElementById('cbc-style')) injectStyle();
+      readAccountFromPage();
+      if (account.auth === false) forgetLists(); // the page says logged out: drop saved lists before showing anything
+      if (account.auth !== true) checkSession();
+      buildBar();
+      applyMode();
+      highlightRoom(document.body);
+      scanNicks(document.body);
+      collectNames(document.body);
+      observer.observe(root, { childList: true, subtree: true, characterData: true });
+      window.addEventListener("resize", refreshBar);
+      // On-screen keyboard: how much of the bottom it covers, so views can sit above it.
+      if (window.visualViewport) {
+        const vv = window.visualViewport;
+        const onVV = () => {
+          const covered = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+          root.style.setProperty('--cbc-kb', (covered > 80 ? covered : 0) + 'px');
+        };
+        vv.addEventListener('resize', onVV);
+        vv.addEventListener('scroll', onVV);
+      }
+      // If our view hasn't taken over a few seconds after the page is ready, show the page normally.
+      // DM pages can take a while to appear on phones, so they get longer.
+      setTimeout(() => { if (!['cbc-home', 'cbc-app', 'cbc-msgs'].some((c) => root.classList.contains(c))) uncloak(); }, isMessagesPath() ? 8000 : 3500);
+      if (root.classList.contains('cbc-locked')) lockNow();
+      if (/^\/auth\/login/.test(location.pathname)) continueSwitch();
+      if (account.name) rememberAccount(account.name);
+      setupShake();
+      setupAway();
+      setTimeout(alertTick, 5000);
+      setTimeout(() => { if (account.auth !== false) loadDms(false); }, 2500);
+      setInterval(() => { if (!document.hidden && account.auth !== false && !root.classList.contains('cbc-home')) loadDms(false); }, 60000);
+      if (window.matchMedia) { const mq = matchMedia('(prefers-color-scheme: light)'); const onTheme = () => { if (settings.theme === 'auto') applyMode(); }; if (mq.addEventListener) mq.addEventListener('change', onTheme); else if (mq.addListener) mq.addListener(onTheme); }
+      setInterval(alertTick, 60000);
+      setInterval(() => { if (!document.hidden) checkUrl(); }, 700);
+      window.addEventListener('popstate', (e) => {
+        // First Back on a room/DM opened from our screens: show our home right here, no page load.
+        if (e.state && e.state.cbcBase && settings.followingHome) {
+          let tab = 'following';
+          try { tab = sessionStorage.getItem('cbc:fromTab') || 'following'; } catch (err) { /* ignore */ }
+          try { history.replaceState({ cbcHome: true }, '', '/followed-cams/'); } catch (err) { /* ignore */ }
+          checkUrl();
+          applyMode();
+          if (homeEl && (tab === 'dms' || tab === 'following')) setTab(tab);
+          return;
+        }
+        setTimeout(checkUrl, 0);
+      });
+      armBackTrap();
+    };
+    if (document.body) ready();
+    else document.addEventListener('DOMContentLoaded', ready, { once: true });
+  }
+  start();
+})();

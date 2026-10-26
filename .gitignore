@@ -1,0 +1,7 @@
+# Saved Chaturbate pages: they contain your username, login tokens and pictures. Never commit them.
+Saved pages/
+*.html
+*_files/
+
+# macOS
+.DS_Store
