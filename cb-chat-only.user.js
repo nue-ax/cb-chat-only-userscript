@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CB Chat Only
 // @namespace    cb-chat-only
-// @version      1.19.0
+// @version      1.20.0
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.19.0';
+  const VERSION = '1.20.0';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -64,11 +64,64 @@
   try { sessionStorage.removeItem('cbc:watch'); } catch (e) { /* ignore */ }
   const setWatching = (name) => { watching = name || ''; };
   // Audio only ("Listen"): the room's sound plays, the video stays hidden. One room at a time, like Watch.
+  // Only carried to the next page when you tap Listen on someone (carry); never remembered after that,
+  // so reopening or reloading a room starts silent.
   let listening = '';
-  try { listening = sessionStorage.getItem('cbc:listen') || ''; } catch (e) { /* ignore */ }
-  const setListening = (name) => { listening = name || ''; try { sessionStorage.setItem('cbc:listen', listening); } catch (e) { /* ignore */ } };
+  try { listening = sessionStorage.getItem('cbc:listen') || ''; sessionStorage.removeItem('cbc:listen'); } catch (e) { /* ignore */ }
+  const setListening = (name, carry) => {
+    listening = name || '';
+    try { if (carry && listening) sessionStorage.setItem('cbc:listen', listening); else sessionStorage.removeItem('cbc:listen'); } catch (e) { /* ignore */ }
+  };
 
   const root = document.documentElement;
+  // Silent until you choose Video or Listen in a room (applyMode keeps this class up to date).
+  root.classList.add('cbc-mute');
+  // Sounds the site plays without a visible player (tip sounds, alerts, Web Audio) can't be reached
+  // from here, so a tiny helper runs inside the page: while <html> has the class "cbc-mute",
+  // anything that starts playing starts muted and Web Audio stays paused.
+  (function injectMuteHelper() {
+    const code = `(() => {
+      if (window.__cbcMute) return; window.__cbcMute = 1;
+      const root = document.documentElement, muted = () => root.classList.contains('cbc-mute');
+      const ours = new Set(), ctxs = new Set(); // sounds we muted (not on the page), audio contexts
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        if (muted() && !this.muted) { try { this.muted = true; if (!this.isConnected) ours.add(this); } catch (e) {} }
+        return play.apply(this, arguments);
+      };
+      const realResume = new Map(); // audio context class -> its own resume()
+      for (const k of ['AudioContext', 'webkitAudioContext']) {
+        const C = window[k];
+        if (!C || realResume.has(C)) continue;
+        const resume = C.prototype.resume;
+        realResume.set(C, resume);
+        C.prototype.resume = function () { return muted() ? Promise.resolve() : resume.apply(this, arguments); };
+        const W = function (...a) { const c = new C(...a); ctxs.add(c); if (muted()) c.suspend().catch(() => {}); return c; };
+        W.prototype = C.prototype;
+        try { Object.setPrototypeOf(W, C); } catch (e) {}
+        window[k] = W;
+      }
+      let was = muted();
+      new MutationObserver(() => {
+        const now = muted();
+        if (now === was) return;
+        was = now;
+        if (now) {
+          ctxs.forEach((c) => c.suspend().catch(() => {}));
+        } else {
+          ours.forEach((m) => { try { m.muted = false; } catch (e) {} });
+          ours.clear();
+          ctxs.forEach((c) => { for (const [C, r] of realResume) if (c instanceof C) { r.call(c).catch(() => {}); break; } });
+        }
+      }).observe(root, { attributes: true, attributeFilter: ['class'] });
+    })();`;
+    try {
+      const sc = document.createElement('script');
+      sc.textContent = code;
+      (document.head || document.documentElement).append(sc);
+      sc.remove();
+    } catch (e) { /* the site may block it; the room video is still silenced below */ }
+  })();
   const timing = { start: Math.round(performance.now()) }; // for the troubleshooting snapshot
   let viewportMeta = null; // phone-width tag we added or changed (see setPhoneViewport)
   let viewportOriginal; // undefined = untouched, null = there was no tag, string = original content
@@ -908,7 +961,7 @@
   }
   ['play', 'playing', 'volumechange'].forEach((type) =>
     document.addEventListener(type, (e) => {
-      if (!videoOn() && !audioOn() && e.target instanceof HTMLVideoElement && !(e.target.paused && e.target.muted)) silence(e.target);
+      if (!videoOn() && !audioOn() && e.target instanceof HTMLMediaElement && !(e.target.paused && e.target.muted)) silence(e.target);
     }, true)
   );
 
@@ -1128,7 +1181,8 @@
       if (home) showFollowing();
     }
     const wasWatch = root.classList.contains('cbc-watch');
-    if (!videoOn() && !audioOn()) document.querySelectorAll('video').forEach(silence);
+    root.classList.toggle('cbc-mute', !videoOn() && !audioOn());
+    if (!videoOn() && !audioOn()) document.querySelectorAll('video, audio').forEach(silence);
     root.classList.toggle('cbc-listening', audioOn() && !videoOn());
     if (audioOn() && !videoOn()) startListening();
     placeVideo();
@@ -1939,7 +1993,7 @@
         el('div', { style: 'color:var(--cbc-dim); font-size:14px' }, online ? 'Online now' : 'Offline'),
         el('div', { class: 'cbc-choices' },
           choice('Watch', 'Opens their room with the video off. Tap Video at the top when you want to see it.', 'cbc-acc', () => { setListening(''); goApp(`/${name}/`); }),
-          choice('🎧 Listen', 'Their room with sound only. The video stays hidden.', '', () => { setWatching(''); setListening(name); goApp(`/${name}/`); }),
+          choice('🎧 Listen', 'Their room with sound only. The video stays hidden.', '', () => { setWatching(''); setListening(name, true); goApp(`/${name}/`); }),
           choice('Message', 'Private conversation, like the DMs tab.', '', () => goApp(dmUrl(name))),
           el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
     openDialog(wrap);
@@ -2879,7 +2933,7 @@
           item(`${showName(dmUser)}'s profile`, { onclick: () => pushView('profile', dmUser) }),
           item('Nickname', { value: nicks[dmUser.toLowerCase()] || 'None', onclick: () => pushView('nickEdit', dmUser) }),
           segItem('chatFont', 'Text size', [[13, 'S'], [15, 'M'], [17, 'L'], [20, 'XL']]),
-          item('Listen to their room', { desc: 'Opens their room with sound only, video hidden.', onclick: () => { closeSettings(); setWatching(''); setListening(dmUser); goApp(`/${dmUser}/`); } }),
+          item('Listen to their room', { desc: 'Opens their room with sound only, video hidden.', onclick: () => { closeSettings(); setWatching(''); setListening(dmUser, true); goApp(`/${dmUser}/`); } }),
           item('Open their room', { desc: 'Video starts off. Tap Video at the top to watch.', onclick: () => { closeSettings(); watchRoom(dmUser); } }),
           item('Search this chat', { onclick: () => { closeSettings(); dm.el && dm.el.querySelector('.cbc-dm-search-toggle').click(); } }),
           item(dm.translate ? 'Stop translating' : 'Translate this chat', { desc: 'Shows a translation under their messages.', onclick: () => { dm.translate = !dm.translate; closeSettings(); dm.sig = ''; renderDm('keep'); if (dm.translate) translateDm(); } }),
