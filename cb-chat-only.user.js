@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CB Chat Only
 // @namespace    cb-chat-only
-// @version      1.18.0
+// @version      1.19.0
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.18.0';
+  const VERSION = '1.19.0';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -58,10 +58,11 @@
   };
   let settings = { ...DEFAULTS };
   let nicks = {}; // lowercase username -> nickname
-  // Video shown for one room only, until you leave it (kept for this browser tab).
+  // Video shown for one room only, while you're on that page. Never remembered: every room
+  // (and every reload) opens with the video off; the Video button in the room shows it.
   let watching = '';
-  try { watching = sessionStorage.getItem('cbc:watch') || ''; } catch (e) { /* ignore */ }
-  const setWatching = (name) => { watching = name || ''; try { sessionStorage.setItem('cbc:watch', watching); } catch (e) { /* ignore */ } };
+  try { sessionStorage.removeItem('cbc:watch'); } catch (e) { /* ignore */ }
+  const setWatching = (name) => { watching = name || ''; };
   // Audio only ("Listen"): the room's sound plays, the video stays hidden. One room at a time, like Watch.
   let listening = '';
   try { listening = sessionStorage.getItem('cbc:listen') || ''; } catch (e) { /* ignore */ }
@@ -431,6 +432,49 @@
   /* The video controls layer is pinned to the video strip; move it with the room so it can't cover the tabs */
   html.cbc-app #mobile-room-root #mobileVideoControls { top:var(--cbc-bar) !important; }
   html.cbc-app.cbc-privacy #mobile-room-root #mobileVideoControls { pointer-events:none !important; }
+  /* Phone room as a column: video strip (or nothing while video is hidden), tabs, then the chat
+     filling the rest down to the bottom. The site leaves room for its own header, which we hide,
+     so without this a black band shows at the bottom. */
+  html.cbc-app #mobile-room-root > #portrait-contents { bottom:0 !important; height:auto !important; }
+  html.cbc-app #mobile-room-root #portrait-contents > div:not(#tab-room-header) { background:var(--cbc-bg) !important; }
+  html.cbc-app #mobile-room-root #chatContents { display:flex !important; flex-direction:column !important; }
+  html.cbc-app #mobile-room-root #chatContents > .mobile-msg-list-wrapper { flex:1 1 auto !important; height:auto !important; min-height:0 !important; }
+  html.cbc-app #mobile-room-root #chatContents > .inputDiv { flex:none !important; position:relative !important; top:auto !important; bottom:auto !important; }
+  /* Video hidden: no empty video box. It stays in the page (height 0) so Listen can still play the sound. */
+  html.cbc-app.cbc-privacy #mobile-room-root > #basePlayer { height:0 !important; min-height:0 !important; overflow:hidden !important; visibility:hidden !important; }
+  html.cbc-app.cbc-privacy #mobile-room-root > #portrait-contents { top:0 !important; }
+  html.cbc-app.cbc-privacy #mobile-room-root #mobileVideoControls { display:none !important; }
+  /* Phone message bar: one rounded box with a round send button, then a small Tip button */
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv { display:flex !important; align-items:center !important; gap:8px !important; width:auto !important; margin:0 !important;
+    padding:8px 10px calc(8px + env(safe-area-inset-bottom)) !important; background:var(--cbc-bg2) !important; border:0 !important; border-top:1px solid var(--cbc-line) !important; border-radius:0 !important; box-sizing:border-box !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root [data-testid="customize-show-button"] { display:none !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv form.inputForm { flex:1 1 auto !important; min-width:0 !important; width:auto !important; height:auto !important; display:flex !important; align-items:center !important;
+    margin:0 !important; padding:4px 4px 4px 14px !important; background:var(--cbc-input) !important; border:1px solid var(--cbc-border) !important; border-radius:22px !important; box-sizing:border-box !important; position:relative !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv [data-testid="chat-input"] { flex:1 1 auto !important; min-width:0 !important; width:auto !important; background:transparent !important; border:0 !important;
+    border-radius:0 !important; padding:0 !important; margin:0 !important; box-shadow:none !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv .placeholder { left:14px !important; color:var(--cbc-dim) !important; font-size:15px !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv form > span:last-child { position:static !important; width:auto !important; height:auto !important; flex:none !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv [data-testid="send-button"] { width:34px !important; height:34px !important; min-height:34px !important; padding:0 !important; margin:0 !important;
+    border-radius:50% !important; background:var(--cbc-acc) !important; background-image:none !important; display:flex !important; align-items:center !important; justify-content:center !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv [data-testid="send-button"]::before { content:"➤"; color:#fff; font-size:15px; line-height:1; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv .inputControlsWrapper, html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv .actionButtonsContainer { width:auto !important; height:auto !important; flex:none !important; margin:0 !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .sendTipButton { width:auto !important; height:auto !important; min-width:0 !important; padding:0 !important; margin:0 !important; border:0 !important;
+    background:transparent !important; box-shadow:none !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv [data-testid="send-tip-button"] { display:flex !important; align-items:center !important; height:38px !important; padding:0 12px !important; white-space:nowrap !important;
+    background:var(--cbc-bg3) !important; color:var(--cbc-fg) !important; border-radius:19px !important; font-size:14px !important; font-weight:500 !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .inputDiv .tipIcon { display:none !important; }
+  /* Other phone tabs and panels in our colours */
+  html.cbc-roomstyle.cbc-app #mobile-room-root .PrivateContainer, html.cbc-roomstyle.cbc-app #mobile-room-root .TokensTab, html.cbc-roomstyle.cbc-app #mobile-room-root .BioContent,
+  html.cbc-roomstyle.cbc-app #mobile-room-root .MenuComponent { background:var(--cbc-bg) !important; color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .PrivateContainer { background:var(--cbc-bg2) !important; border-bottom:1px solid var(--cbc-line) !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root .PrivateContainer *:not(button):not(button *) { color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root :is(.privateShowButton, .TokensTab .sendTipButton) { background:var(--cbc-acc) !important; color:#fff !important; border:0 !important; border-radius:12px !important; box-shadow:none !important; }
+  html.cbc-roomstyle.cbc-app #mobile-room-root :is(.privateShowButton, .TokensTab .sendTipButton) * { background:transparent !important; color:#fff !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) .noticeList { background:transparent !important; }
+  /* Tables that room apps post in chat (tip goals and so on) */
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="message-list-wrapper"], [data-testid="message-list"]) :is(table, tbody, tr, td, th) {
+    background:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; border-color:var(--cbc-line) !important; }
+  html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="message-list-wrapper"], [data-testid="message-list"]) :is(td, th) * { color:inherit !important; }
   html.cbc-app #ChatTabContainer, html.cbc-app [data-cbc-panel] {
     visibility:visible !important; position:fixed !important; top:var(--cbc-bar) !important; left:0 !important; right:0 !important; bottom:0 !important;
     width:auto !important; height:auto !important; min-height:0 !important; max-width:none !important; margin:0 !important; z-index:1000 !important;
@@ -463,7 +507,14 @@
     padding:0 10px; padding-top:env(safe-area-inset-top); background:var(--cbc-bg2); color:var(--cbc-fg); font:600 16px system-ui,-apple-system,sans-serif;
     border-bottom:1px solid var(--cbc-line); box-sizing:border-box; }
   html.cbc-app #cbc-bar, html.cbc-home #cbc-bar, html.cbc-msgs #cbc-bar { display:flex; }
-  html:not(.cbc-app) #cbc-video-btn, html:not(.cbc-app) #cbc-listen-btn, html:not(.cbc-needsound) #cbc-sound-btn, html.cbc-home #cbc-back, html:not(.cbc-home) #cbc-refresh { display:none; }
+  #cbc-viewers .cbc-vcount { color:var(--cbc-dim); font-size:13px; margin-bottom:10px; }
+  #cbc-viewers .cbc-row-btns .cbc-input { flex:1; min-width:0; }
+  #cbc-viewers .cbc-vrow { width:100%; text-align:left; gap:12px; }
+  #cbc-viewers .cbc-vdot { width:10px; height:10px; border-radius:50%; flex:none; }
+  #cbc-viewers .cbc-vreal { color:var(--cbc-dim); font-size:12px; }
+  #cbc-viewers .cbc-vg { color:var(--cbc-dim); font-size:15px; width:18px; text-align:center; }
+  #cbc-viewers-btn { padding:7px 9px; font-size:16px; line-height:1; }
+  html:not(.cbc-app) #cbc-viewers-btn, html:not(.cbc-app) #cbc-video-btn, html:not(.cbc-app) #cbc-listen-btn, html:not(.cbc-needsound) #cbc-sound-btn, html.cbc-home #cbc-back, html:not(.cbc-home) #cbc-refresh { display:none; }
   html:not(.cbc-dm-user) #cbc-watch-btn { display:none; }
   #cbc-bar .cbc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:none; border:0; color:inherit; font:inherit; text-align:left; padding:0; }
   html.cbc-app #cbc-bar .cbc-title { cursor:pointer; }
@@ -983,6 +1034,7 @@
       } }),
       el('button', { class: 'cbc-btn', id: 'cbc-refresh', title: 'Refresh', onclick: () => (settings.homeTab === 'dms' ? loadDms(true) : loadFollowing(true)) }, '⟳'),
       el('button', { class: 'cbc-btn', id: 'cbc-sound-btn', title: 'Turn sound on', onclick: () => startListening(true) }, '🔊 Tap for sound'),
+      el('button', { class: 'cbc-btn', id: 'cbc-viewers-btn', title: 'Viewers', onclick: () => { const r = roomName(); if (r) openSettings('viewers', r); } }, '👥'),
       el('button', { class: 'cbc-btn', id: 'cbc-listen-btn', title: 'Listen (audio only)', onclick: toggleListen }, '🎧'),
       el('button', { class: 'cbc-btn', id: 'cbc-video-btn', onclick: toggleRoomVideo }),
       el('button', { class: 'cbc-btn', id: 'cbc-watch-btn', title: 'Watch their video', onclick: () => watchRoom(msgUser()) }, 'Watch'),
@@ -1099,8 +1151,9 @@
   // From a conversation: confirm, then open their room with the video showing.
   function watchRoom(name) {
     if (!name) return;
-    confirmDialog(`Watch ${showName(name)}?`, 'Their room opens with video, sound and pictures visible. Make sure nobody around can see it.', 'Watch',
-      () => { setWatching(name); goApp(`/${name}/`); });
+    // The room opens with the video off; its Video button shows it (and asks first).
+    setListening('');
+    goApp(`/${name}/`);
   }
 
   // Top-bar button in a room: show the video just for this room (asks first), or hide it again.
@@ -1885,9 +1938,8 @@
       el('div', { id: 'cbc-dialog' }, el('h3', {}, showName(name)),
         el('div', { style: 'color:var(--cbc-dim); font-size:14px' }, online ? 'Online now' : 'Offline'),
         el('div', { class: 'cbc-choices' },
-          choice('Watch', 'Room with video on top and chat below. Video and sound will be visible.', 'cbc-acc', () => { setWatching(name); goApp(`/${name}/`); }),
+          choice('Watch', 'Opens their room with the video off. Tap Video at the top when you want to see it.', 'cbc-acc', () => { setListening(''); goApp(`/${name}/`); }),
           choice('🎧 Listen', 'Their room with sound only. The video stays hidden.', '', () => { setWatching(''); setListening(name); goApp(`/${name}/`); }),
-          choice('Room chat', 'Their room as a chat only, no video.', '', () => goApp(`/${name}/`)),
           choice('Message', 'Private conversation, like the DMs tab.', '', () => goApp(dmUrl(name))),
           el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
     openDialog(wrap);
@@ -2828,7 +2880,7 @@
           item('Nickname', { value: nicks[dmUser.toLowerCase()] || 'None', onclick: () => pushView('nickEdit', dmUser) }),
           segItem('chatFont', 'Text size', [[13, 'S'], [15, 'M'], [17, 'L'], [20, 'XL']]),
           item('Listen to their room', { desc: 'Opens their room with sound only, video hidden.', onclick: () => { closeSettings(); setWatching(''); setListening(dmUser); goApp(`/${dmUser}/`); } }),
-          item('Watch their video', { desc: 'Asks first, then opens their room with video on top and chat below.', onclick: () => { closeSettings(); watchRoom(dmUser); } }),
+          item('Open their room', { desc: 'Video starts off. Tap Video at the top to watch.', onclick: () => { closeSettings(); watchRoom(dmUser); } }),
           item('Search this chat', { onclick: () => { closeSettings(); dm.el && dm.el.querySelector('.cbc-dm-search-toggle').click(); } }),
           item(dm.translate ? 'Stop translating' : 'Translate this chat', { desc: 'Shows a translation under their messages.', onclick: () => { dm.translate = !dm.translate; closeSettings(); dm.sig = ''; renderDm('keep'); if (dm.translate) translateDm(); } }),
           item(dmPref(dmUser).muted ? 'Unmute chat' : 'Mute chat', { onclick: async () => { await setDmPref(dmUser, { muted: !dmPref(dmUser).muted }); renderSettings(); } }),
@@ -2844,6 +2896,7 @@
         const panelSettings = document.getElementById('settings-tab-default');
         body.append(...group(`This chat · ${showName(room)}`,
           item(`${showName(room)}'s profile`, { onclick: () => pushView('profile', room) }),
+          item('👥 Viewers', { desc: 'Everyone in this room right now.', onclick: () => pushView('viewers', room) }),
           item('Nickname', { value: nicks[room.toLowerCase()] || 'None', onclick: () => pushView('nickEdit', room) }),
           segItem('chatFont', 'Text size', [[13, 'S'], [15, 'M'], [17, 'L'], [20, 'XL']]),
           item(audioOn() && !videoOn() ? '🎧 Stop listening' : '🎧 Listen (audio only)', { desc: 'Sound on, video hidden, for this room only.', onclick: () => { closeSettings(); toggleListen(); } }),
@@ -3129,6 +3182,77 @@
           right: el('button', { class: 'cbc-btn', onclick: async (e) => { e.stopPropagation(); if (await setBlocked(u, false)) renderSettings(); } }, 'Unblock') }))
           : el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, 'Nobody is blocked.')));
       });
+    },
+  };
+
+  // ---------- viewers in a room ----------
+  // The same list the site's "Users" menu shows (api/getchatuserlist), in our design: who's there,
+  // grouped broadcaster → moderators → fan club → tippers → everyone else, with search.
+  const VIEWER_GROUPS = { b: ['Broadcaster', '#f5c542'], m: ['Moderator', '#ff6b6b'], f: ['Fan club', '#2ecc71'], l: ['Big tipper', '#b45cff'],
+    p: ['Tipper', '#8a6cff'], tr: ['Tipped recently', '#5b8cff'], t: ['Has tokens', '#14a8c9'], g: ['', 'var(--cbc-dim)'] };
+  const VIEWER_ORDER = ['b', 'm', 'f', 'l', 'p', 'tr', 't', 'g'];
+  const GENDER_MARK = { f: '♀', m: '♂', c: '⚤', s: '⚧', t: '⚧' };
+  async function loadViewers(room) {
+    const r = await request('GET', '/api/getchatuserlist/?' + new URLSearchParams({ roomname: room, private: 'false', sort_by: 'a', exclude_staff: 'true' }));
+    if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { status: r.status });
+    // "anonymous,name|group|gender|following,…" (some rooms add an extra number after the first)
+    const parts = String(r.text || '').trim().split(',');
+    const anon = Number(parts.shift()) || 0;
+    if (parts.length && !parts[0].includes('|') && /^\d+$/.test(parts[0])) parts.shift();
+    const users = parts.map((x) => { const [name, grp, gender, fol] = x.split('|'); return { name, grp: VIEWER_GROUPS[grp] ? grp : 'g', gender, following: fol === 't' }; })
+      .filter((u) => isUsername(u.name));
+    users.sort((a, b) => VIEWER_ORDER.indexOf(a.grp) - VIEWER_ORDER.indexOf(b.grp) || a.name.localeCompare(b.name));
+    return { anon, users };
+  }
+  function viewerChoices(name) {
+    const close = () => wrap.remove();
+    const pick = (fn) => () => { close(); fn(); };
+    const wrap = el('div', { id: 'cbc-dialog-wrap', onclick: (e) => { if (e.target === wrap) close(); } },
+      el('div', { id: 'cbc-dialog' }, el('h3', {}, showName(name)), nicks[name.toLowerCase()] ? el('div', { style: 'color:var(--cbc-dim); font-size:14px' }, name) : null,
+        el('div', { class: 'cbc-choices' },
+          el('button', { class: 'cbc-btn', onclick: pick(() => goApp(dmUrl(name))) }, '💬 Message', el('small', {}, 'Open a private chat with them.')),
+          el('button', { class: 'cbc-btn', onclick: pick(() => pushView('profile', name)) }, 'Profile'),
+          el('button', { class: 'cbc-btn', onclick: pick(() => moreMenu(name)) }, 'Nickname, notes & more'),
+          el('button', { class: 'cbc-btn', 'data-cbc-cancel': '', onclick: close }, 'Cancel'))));
+    openDialog(wrap);
+  }
+  VIEWS.viewers = {
+    title: (room) => `Viewers · ${showName(room)}`,
+    render(body, room) {
+      const box = el('div', { id: 'cbc-viewers' });
+      const count = el('div', { class: 'cbc-vcount' }, 'Loading…');
+      const list = el('div', { class: 'cbc-group' });
+      let data = null;
+      let q = '';
+      const search = el('input', { type: 'search', class: 'cbc-input', placeholder: 'Search viewers', autocomplete: 'off', autocapitalize: 'off',
+        oninput: () => { q = search.value.trim().toLowerCase(); draw(); } });
+      const draw = () => {
+        list.textContent = '';
+        if (!data) return;
+        const rows = data.users.filter((u) => !q || u.name.toLowerCase().includes(q) || (nicks[u.name.toLowerCase()] || '').toLowerCase().includes(q));
+        rows.slice(0, 500).forEach((u) => {
+          const [label, color] = VIEWER_GROUPS[u.grp];
+          list.append(el('button', { class: 'cbc-item cbc-vrow', onclick: () => viewerChoices(u.name) },
+            el('span', { class: 'cbc-vdot', style: `background:${color}` }),
+            el('div', { class: 'cbc-grow' }, el('div', {}, showName(u.name), nicks[u.name.toLowerCase()] ? el('span', { class: 'cbc-vreal' }, ' ' + u.name) : null),
+              label || u.following ? el('div', { class: 'cbc-desc' }, [label, u.following ? 'Follows' : ''].filter(Boolean).join(' · ')) : null),
+            el('span', { class: 'cbc-vg' }, GENDER_MARK[u.gender] || '')));
+        });
+        if (!rows.length) list.append(el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, q ? 'No one matches.' : 'No signed-in viewers right now.'));
+        if (rows.length > 500) list.append(el('div', { class: 'cbc-pad', style: 'color:var(--cbc-dim)' }, `Showing 500 of ${rows.length}. Search to find someone.`));
+      };
+      const refresh = async () => {
+        count.textContent = 'Loading…';
+        try {
+          data = await loadViewers(room);
+          const total = data.anon + data.users.length;
+          count.textContent = `${total.toLocaleString()} watching · ${data.users.length.toLocaleString()} signed in · ${data.anon.toLocaleString()} anonymous`;
+        } catch (e) { data = null; count.textContent = e.status === 401 || e.status === 403 ? 'Log in to see the viewers.' : "Couldn't load the viewers. Tap Refresh to try again."; }
+        draw();
+      };
+      box.append(el('div', { class: 'cbc-pad' }, count, el('div', { class: 'cbc-row-btns' }, search, el('button', { class: 'cbc-btn', onclick: refresh }, 'Refresh'))), list);
+      body.append(box, note('Anonymous viewers aren\'t listed by the site. Big rooms only list part of their viewers.'));
+      refresh();
     },
   };
 

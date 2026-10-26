@@ -23,6 +23,11 @@ A userscript that turns Chaturbate into a chat-only app:
 - **No site flash on refresh**: while a page loads you see a dark skeleton of the app, never Chaturbate's own page or grey loading skeleton. If something goes wrong, the page uncovers itself after a few seconds, so you never get stuck on a blank screen.
 - **Fast lists**: Following and DMs are saved on your device, so they appear instantly and update quietly in the background. **⟳** spins while it reloads. Lists refresh by themselves only for the tab you're looking at (Following at most once a minute, DMs every 30 seconds).
 
+**New in 1.19**
+- **Video always starts off:** **Watch** opens the room with the video off. Tap **Video** at the top to see it (it asks first). The app never remembers that a video was on, so reopening or reloading a room starts with it off again. (Settings → *Show video everywhere* still turns video on for every room, if you choose that.)
+- **👥 Viewers:** a button in the room's top bar (and ☰ → Viewers) shows everyone in the room: broadcaster, moderators, fan club and tippers first, then everyone else, with search. Tap someone to message them, see their profile, or set a nickname. Anonymous viewers are counted but the site doesn't name them.
+- **Phone rooms look right:** no empty video box while video is hidden, and the chat fills the screen down to a clean message bar with a round send button and a small Tip button. No black band at the bottom, no white line under the tabs. Tip-goal tables and the Private/Tokens tabs use your theme.
+
 **New in 1.18** (checked against your saved real pages)
 - **My collection:** a plain list in your theme showing who, what kind (photos or video), how long and when. No pictures, and titles stay hidden until you tap **Show titles**. Tabs for Photos & videos and Recorded shows, plus search. Tapping an item asks first, then opens it with pictures showing for that item only. Open it from Settings → **My collection**. To remove items, use the "open the normal page" link at the bottom (pictures stay hidden there).
 - **18+ question:** now matches the real one. It's asked in our dialog even on top of the app's screens, and "I'm 18 or older" presses the site's own I AGREE button.
