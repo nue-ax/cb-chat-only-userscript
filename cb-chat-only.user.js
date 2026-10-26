@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         CB Chat Only
 // @namespace    cb-chat-only
-// @version      1.21.0
+// @version      1.21.1
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.21.0';
+  const VERSION = '1.21.1';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -60,6 +60,14 @@
   let nicks = {}; // lowercase username -> nickname
   // Video shown for one room only, while you're on that page. Never remembered: every room
   // (and every reload) opens with the video off; the Video button in the room shows it.
+  // A short log of what Video/Listen did, kept across the one reload, for "Copy snapshot for Claude".
+  const vlog = (msg) => {
+    try {
+      const l = JSON.parse(sessionStorage.getItem('cbc:vlog') || '[]');
+      l.push(new Date().toISOString().slice(11, 19) + ' ' + msg);
+      sessionStorage.setItem('cbc:vlog', JSON.stringify(l.slice(-30)));
+    } catch (e) { /* ignore */ }
+  };
   let watching = '';
   // One page load only: set when Show video had to reload the room to get the site's player going.
   let triedReload = '';
@@ -96,6 +104,7 @@
     const code = `(() => {
       if (window.__cbcMute) return; window.__cbcMute = 1;
       const root = document.documentElement, muted = () => root.classList.contains('cbc-mute');
+      root.setAttribute('data-cbc-helper', '1');
       const ours = new Set(), ctxs = new Set(); // sounds we muted (not on the page), audio contexts
       const play = HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play = function () {
@@ -1264,6 +1273,7 @@
 
   function toggleRoomVideo() {
     const room = roomName();
+    vlog(`Video button: room=${room ? 'yes' : 'none'} videoOn=${videoOn()} privacySetting=${settings.privacy}`);
     if (videoOn()) {
       if (!settings.privacy) updateSettings({ privacy: true });
       setWatching('');
@@ -1272,7 +1282,7 @@
       return;
     }
     confirmDialog('Show video?', 'Video, sound and pictures will be visible in this room until you leave it. Make sure nobody around can see it.', 'Show video',
-      () => { setListening(''); setWatching(room); applyMode(); makeSurePlaying('watch'); });
+      () => { vlog('Show video confirmed'); setListening(''); setWatching(room); applyMode(); makeSurePlaying('watch'); });
   }
 
   // While video is hidden the room's player is paused, and the site then treats it as stopped:
@@ -1284,12 +1294,14 @@
     setTimeout(() => {
       if (roomName() !== room || !(kind === 'watch' ? videoOn() : audioOn())) return;
       const v = roomVideoEl();
+      vlog(`after 1.5s (${kind}): ${v ? `paused=${v.paused} muted=${v.muted} ready=${v.readyState} net=${v.networkState} src=${!!(v.currentSrc || v.src)} size=${v.videoWidth}x${v.videoHeight}` : 'no video element'}`);
       if (!v || !v.paused) return;
       if (triedReload === room) { toast(kind === 'watch' ? 'If the video doesn\'t start, tap it.' : 'If there\'s no sound, tap 🔊.'); return; }
       try {
         sessionStorage.setItem('cbc:triedReload', room);
         if (kind === 'watch') sessionStorage.setItem('cbc:watchOnce', room); else sessionStorage.setItem('cbc:listen', room);
       } catch (e) { return; }
+      vlog('reloading once with ' + kind + ' on');
       root.classList.add('cbc-cloak');
       location.reload();
     }, 1500);
@@ -1312,9 +1324,14 @@
     // Start the room's own video once (sound on if the browser allows); after that, leave the
     // player alone so muting or volume you set in it sticks.
     const v = box && (box.matches('video') ? box : box.querySelector('video'));
+    vlog(`placeVideo: started=${started} box=${box ? box.tagName + (box.id ? '#' + box.id : '') : 'none'} video=${!!v}${watching ? ' (opened to watch)' : ''}`);
     if (started && v) {
       // Browsers only allow sound after a tap: if it's refused, play without sound and offer "Tap for sound".
-      try { v.muted = false; v.volume = 1; v.play().then(() => root.classList.remove('cbc-needsound')).catch(() => { v.muted = true; v.play().catch(() => {}); root.classList.add('cbc-needsound'); }); } catch (e) { /* ignore */ }
+      try {
+        v.muted = false; v.volume = 1;
+        v.play().then(() => { vlog('play with sound: ok'); root.classList.remove('cbc-needsound'); })
+          .catch((err) => { vlog('play with sound refused: ' + (err && err.name)); v.muted = true; v.play().then(() => vlog('play muted: ok'), (e2) => vlog('play muted refused: ' + (e2 && e2.name))); root.classList.add('cbc-needsound'); });
+      } catch (e) { vlog('play threw: ' + e.name); }
     }
   }
 
@@ -3213,6 +3230,10 @@
         lists: { following: following.online.length + '/' + following.offline.length, dms: dms.threads.length }, settings: Object.fromEntries(Object.entries(settings).filter(([k]) => k !== 'nicknames')) },
       timing: { scriptStartMs: timing.start, ourViewMs: timing.view || null, firstPaintMs: fcp ? Math.round(fcp.startTime) : null,
         startedLate: fcp ? timing.start > fcp.startTime : null },
+      video: { watching: !!watching, listening: !!listening, triedReload: !!triedReload, helper: root.hasAttribute('data-cbc-helper'),
+        players: [...document.querySelectorAll('video')].map((v) => ({ paused: v.paused, muted: v.muted, volume: v.volume, ready: v.readyState, net: v.networkState,
+          src: !!(v.currentSrc || v.src), error: v.error ? v.error.code : null, size: v.videoWidth + 'x' + v.videoHeight, ...rect(v) })),
+        log: (() => { try { return JSON.parse(sessionStorage.getItem('cbc:vlog') || '[]'); } catch (e) { return []; } })() },
       elements, outline: outline(document.body, 0),
     }, null, 1);
   }
