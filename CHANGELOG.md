@@ -1,0 +1,114 @@
+# Changelog
+
+What changed in each version of CB Chat Only. The newest version is first.
+
+## 1.21.2
+- **Show video fixed on phones:** hiding the video shrank the site's video box to nothing, and the site's player then resized itself to nothing too, so Show video changed the button but no video appeared. Now the chat simply covers the player while it's hidden, and when you show it the video gets its own space at the top.
+
+## 1.21
+- **Show video works again:** keeping the room silent paused the site's player, and the site then treated it as stopped, so Show video uncovered a dark, blurred box. Now the app starts the video when you choose it. If the site's player won't restart, the room quickly reloads once with video on, and the site starts it normally. Listen works the same way. If the browser blocks sound, the video plays silently and **🔊 Sound** appears in the top bar.
+
+## 1.20
+- **Sound always starts off too:** rooms open silent. That covers the video's sound, plus the site's other sounds (tip sounds and alerts played without a visible player, and Web Audio). Sound comes on only when you tap **Video** or **🎧 Listen** in that room.
+- **Listen isn't remembered either:** tapping 🎧 Listen on someone opens their room with sound. Reopening or reloading a room later starts silent again.
+
+## 1.19
+- **Video always starts off:** **Watch** opens the room with the video off. Tap **Video** at the top to see it (it asks first). The app never remembers that a video was on, so reopening or reloading a room starts with it off again. (Settings → *Show video everywhere* still turns video on for every room, if you choose that.)
+- **👥 Viewers:** a button in the room's top bar (and ☰ → Viewers) shows everyone in the room: broadcaster, moderators, fan club and tippers first, then everyone else, with search. Tap someone to message them, see their profile, or set a nickname. Anonymous viewers are counted but the site doesn't name them.
+- **Phone rooms look right:** no empty video box while video is hidden, and the chat fills the screen down to a clean message bar with a round send button and a small Tip button. No black band at the bottom, no white line under the tabs. Tip-goal tables and the Private/Tokens tabs use your theme.
+
+## 1.18 (checked against your saved real pages)
+- **My collection:** a plain list in your theme showing who, what kind (photos or video), how long and when. No pictures, and titles stay hidden until you tap **Show titles**. Tabs for Photos & videos and Recorded shows, plus search. Tapping an item asks first, then opens it with pictures showing for that item only. Open it from Settings → **My collection**. To remove items, use the "open the normal page" link at the bottom (pictures stay hidden there).
+- **18+ question:** now matches the real one. It's asked in our dialog even on top of the app's screens, and "I'm 18 or older" presses the site's own I AGREE button.
+- **Page not found:** recognised from the real page (its tab title doesn't say 404).
+- **Wrong password and logged out** both show the plain Sign in card. The error message appears inside it.
+- Settings → **Plain pages** switches all of these off at once.
+
+## 1.17
+- **Covered from the first moment on every page:** every Chaturbate page now starts behind the app's own loading screen, and the redesigned version appears on top when it's ready. Pages that aren't redesigned (buying tokens, billing) are uncovered once they've fully loaded, so the site's grey skeleton never shows. (Set Tampermonkey's *Inject Mode* to *Instant* so the cover arrives as early as possible.)
+- **Plain pages:** password reset, signed out and "page not found" use the same plain card as Sign in, with no site name. The 18+ question is asked in the app's own dialog, and your tap answers the site's real question.
+- **Chat-bubble tab icon** instead of the site's logo. **Add to Home screen** saves it as **Chat** with the same icon. Both follow Settings → *Discreet tab title & icon*.
+- **Hide in app switcher:** the screen goes blank the moment you leave (home button, recent apps, another tab), so the preview shows nothing. On by default, under Settings → Privacy.
+- **Plain notifications:** an option for alerts that only say "New message" or "Someone is online", with no names.
+- **📌 Pin chats:** keep chosen conversations at the top of DMs (⋯ → Pin chat).
+- **Drafts:** unsent text stays in each chat, even after closing the app, and DMs shows "Draft" on that chat.
+- **Search all chats:** type in the DMs search, then tap **Search all chats for "…"** to look through recent messages in every conversation. Tap a result to open that chat with the search already showing.
+- **Sync between devices:** Settings → Backup & move → **Copy sync code** on one device, then **Paste & import** on the other. It moves nicknames, favourites, groups, notes, pinned and muted chats, notification picks, saved account names and settings. Passwords, your PIN and video settings are never included.
+
+## 1.16
+- **Discreet login page** (computer and phone): a plain **Sign in** card in your theme, with no site name, logo, header, pictures or Google button. The site's page and its grey skeleton never show; you see our skeleton while it loads.
+  - It is the site's real login form, so "Keep me signed in", your browser's password manager, wrong-password messages and the robot check all work as before. The robot check pops up on top when the site asks for it.
+  - Accounts you've used before show as chips: tap one to fill in the username. Switching accounts fills it in for you too. Passwords are never saved by the app.
+  - **Forgot password?** opens the site's normal reset page.
+  - Switch it off in Settings → **Discreet login page**.
+
+## 1.15
+- **🎧 Listen (audio only):** the room's sound plays and the video stays hidden.
+  - **Where:** tap someone in Following → 🎧 Listen, use the 🎧 button in a room's top bar, or ☰ → Listen to their room from a conversation.
+  - **Same rules as Watch:** for that room only, so leaving stops the sound. Switching to Show video turns Listen off.
+  - **If the browser blocks sound:** tap **🔊 Sound** in the top bar.
+  - **Lock screen:** shows only "Chat".
+  - **Data:** the video still downloads in the background (Chaturbate only offers a combined stream), so it uses about the same data as Watch.
+- On narrow phones the room's top bar uses shorter buttons (‹ and Video), so the name fits.
+
+## 1.14
+- **DMs**
+  - **Online dot:** a green dot on DM avatars for people online now.
+  - **"New messages" line:** opening a chat jumps to where your unread messages start.
+  - **Long-press a message** (right-click on a computer): Copy, or Quote in reply.
+  - **😊 Emoji picker,** with your recent emoji first.
+  - **Mute a chat:** no notifications from it, and a 🔇 by the name.
+  - **Archive a chat:** moves it to a collapsed "Archived" section. It comes back when they message again.
+- **Gestures**
+  - **Swipe right to go back** from a conversation, or from a Settings sub-page.
+  - **Pull down to refresh** Following and DMs. Firefox's own reload-on-pull is blocked inside the app.
+- **People**
+  - **Your own groups:** ⋯ → 🏷 Groups. Filter chips at the top of Following and DMs (All · ★ Favourites · your groups).
+  - **Block / Unblock:** ⋯ menu, using Chaturbate's ignore list. Blocked people disappear from DMs. Manage them in Settings → Blocked people.
+  - **Online history:** who came online and went offline, and when (Settings → Online history, plus "Last online …" on profiles). Recorded while the app is open, kept 7 days.
+- **Accounts**
+  - **Account switcher:** a colour dot shows which account is active. **Switch** on the Following screen logs out and opens the login page with the other username filled in. Passwords are never stored.
+- **Keyboard (computer)**
+  - **/** search, **1/2/3** switch tabs, **Esc** close or go back, **Ctrl+Enter** send, **?** list all shortcuts.
+
+## 1.13
+- **Privacy**
+  - **Quick hide:** double-tap the top bar and the screen becomes a plain clock (tab says "Clock", video pauses). Double-tap to come back.
+  - **Shake to hide:** optional, off by default.
+  - **Hide message previews** in the DMs list.
+  - **App lock:** a 4-digit PIN when the app opens, after Always / 1 / 5 / 15 minutes away. "Forgot PIN" logs you out and clears it. (It stops casual snooping. Anyone who turns off the userscript can still see the site.)
+- **DMs**
+  - **Photos:** 📎 sends them. Received photos show as "Photo · tap to show" and ask first while pictures are hidden.
+  - **Quick replies:** ⚡ shows your saved replies. Tapping one fills the box. Edit the list in Settings → Quick replies.
+  - **Search a chat:** ☰ → Search this chat.
+  - **Export chat:** ☰ → Export chat saves it as a text file.
+  - **Translate:** ☰ → Translate this chat, into your phone's language.
+- **People**
+  - **Favourites:** ⋯ → ☆ Add to favourites. They sit at the top of Following and DMs, and get a gold edge in room chat.
+  - **Notes:** ⋯ → 📝 Notes opens its own page to read and edit a private note. It's saved to your Chaturbate notes, with a copy on your device, and shows in the ⋯ menu and on their profile.
+- **Convenience**
+  - **Unread count** in the tab title, like "(2) Chat".
+  - **Quiet hours** for notifications.
+  - **Auto theme:** Light by day, Midnight when your phone is in dark mode.
+- **Room chat**
+  - Messages that mention you are highlighted.
+  - ☰ → **Only mentions & friends** hides everything else.
+- **Backup** now includes favourites, notes and quick replies. It never includes your PIN.
+
+## 1.12
+- **Back after opening a room or DM** from our screens shows Following/DMs instantly, with no page load. The inbox can no longer trap the Back button.
+- **Copy snapshot for Claude** (☰ → About): copies the page's layout and the app's state, with no messages, usernames or pictures, to paste into a chat for troubleshooting. It also shows whether the script started before or after the page appeared (the cause of any skeleton flash).
+- **DM screen:**
+  - stays where you scrolled while new messages arrive
+  - checks for messages faster when the chat is active and slower when quiet (saves battery)
+  - each conversation keeps its own half-typed message
+  - on phones the keyboard stays open after Send
+  - sent messages never show twice
+  - nothing can get stuck "Loading…" or "Sending…" (20-second limit)
+- **Themes:** Light theme fixes, and better contrast for usernames in room chat on dark themes.
+
+## 1.11
+- **Our own DM screen:** conversations are drawn by the app (no Chaturbate DM, menus or buttons): day separators, your messages on the right, theirs on the left, times, "Photo (hidden)" and "Tip · N tokens" notes, a message box with Send (Enter sends on a computer). New messages appear within a few seconds. If a conversation can't load, Chaturbate's DM shows instead. Switch: Settings → **Our own DM screen**.
+- **Themes, none in Chaturbate's orange:** Midnight (violet, default), Ocean, Graphite and Light. Settings → **Look**.
+- **Room chat in our style**, with options to **hide pictures & GIFs in chat** (on by default), **hide app notices** (tip menus, goal boards, bots) and **hide tip and token buttons**.
+- **Instant back:** ‹ Following and the back arrow in a conversation show our Following/DMs screen without loading a page, so Chaturbate's page never flashes. The inbox (/messages/ or ?messaging=) opens our DMs tab.
