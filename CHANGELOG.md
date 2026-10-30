@@ -2,6 +2,10 @@
 
 What changed in each version of CB Chat Only. The newest version is first.
 
+## 1.21.3
+- **Automatic updates:** installed from the public link, Tampermonkey and Violentmonkey keep the script up to date by themselves.
+- The snapshot option in ☰ → About is now called **Copy troubleshooting snapshot**.
+
 ## 1.21.2
 - **Show video fixed on phones:** hiding the video shrank the site's video box to nothing, and the site's player then resized itself to nothing too, so Show video changed the button but no video appeared. Now the chat simply covers the player while it's hidden, and when you show it the video gets its own space at the top.
 
@@ -17,7 +21,7 @@ What changed in each version of CB Chat Only. The newest version is first.
 - **👥 Viewers:** a button in the room's top bar (and ☰ → Viewers) shows everyone in the room: broadcaster, moderators, fan club and tippers first, then everyone else, with search. Tap someone to message them, see their profile, or set a nickname. Anonymous viewers are counted but the site doesn't name them.
 - **Phone rooms look right:** no empty video box while video is hidden, and the chat fills the screen down to a clean message bar with a round send button and a small Tip button. No black band at the bottom, no white line under the tabs. Tip-goal tables and the Private/Tokens tabs use your theme.
 
-## 1.18 (checked against your saved real pages)
+## 1.18
 - **My collection:** a plain list in your theme showing who, what kind (photos or video), how long and when. No pictures, and titles stay hidden until you tap **Show titles**. Tabs for Photos & videos and Recorded shows, plus search. Tapping an item asks first, then opens it with pictures showing for that item only. Open it from Settings → **My collection**. To remove items, use the "open the normal page" link at the bottom (pictures stay hidden there).
 - **18+ question:** now matches the real one. It's asked in our dialog even on top of the app's screens, and "I'm 18 or older" presses the site's own I AGREE button.
 - **Page not found:** recognised from the real page (its tab title doesn't say 404).
@@ -97,7 +101,7 @@ What changed in each version of CB Chat Only. The newest version is first.
 
 ## 1.12
 - **Back after opening a room or DM** from our screens shows Following/DMs instantly, with no page load. The inbox can no longer trap the Back button.
-- **Copy snapshot for Claude** (☰ → About): copies the page's layout and the app's state, with no messages, usernames or pictures, to paste into a chat for troubleshooting. It also shows whether the script started before or after the page appeared (the cause of any skeleton flash).
+- **Copy troubleshooting snapshot** (☰ → About): copies the page's layout and the app's state, with no messages, usernames or pictures, to include when reporting a problem. It also shows whether the script started before or after the page appeared (the cause of any skeleton flash).
 - **DM screen:**
   - stays where you scrolled while new messages arrive
   - checks for messages faster when the chat is active and slower when quiet (saves battery)

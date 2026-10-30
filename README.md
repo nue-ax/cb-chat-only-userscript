@@ -7,19 +7,21 @@ It runs on the real site, so logins, chat, private messages and tips all work as
 - **Phone:** Android with Firefox and Tampermonkey, or iPhone with Safari and the Userscripts app
 - **Computer:** Brave, Chrome or Firefox with Tampermonkey or Violentmonkey
 - **Current version:** see `@version` at the top of [`cb-chat-only.user.js`](cb-chat-only.user.js). Version history is in [CHANGELOG.md](CHANGELOG.md).
+- **Problems or ideas:** open an [issue](https://github.com/nue-ax/cb-chat-only-userscript/issues). Free and open source under the [MIT licence](LICENSE).
+
+> Unofficial. This project isn't made by or connected with Chaturbate. For adults (18+) only, and use it in line with the site's terms.
 
 ---
 
-## 1. Get the script file
+## Install
 
-This repository is private, so the file isn't on a public link. Get it one of these ways:
+**One-tap install:** with a userscript manager installed (see below for your device), open this link and tap **Install**:
 
-- **On a phone or computer:** sign in to github.com → open this repository → tap **`cb-chat-only.user.js`** → tap **Raw** (or the "copy raw file" button) → select all and copy.
-- **From this computer:** open `cb-chat-only.user.js` in a text editor and copy everything, or email the file to yourself.
+**https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js**
 
-You install it by pasting that text into your userscript manager, as shown below. Installing from a link doesn't work with a private repository.
+Tampermonkey and Violentmonkey then keep it up to date by themselves.
 
-## 2. Install
+If the link only shows text or downloads a file instead of offering **Install**, copy all the text and paste it into a new script (steps below).
 
 ### Android (Firefox + Tampermonkey)
 
@@ -27,14 +29,15 @@ Brave and Chrome on Android don't support extensions, so use Firefox.
 
 1. Install **Firefox** from the Play Store.
 2. Firefox menu → **Add-ons** → find **Tampermonkey** → **Add**.
-3. Firefox menu → Add-ons → **Tampermonkey** → **Dashboard** → the **+** tab (new script).
-4. Delete the sample text, paste the whole script, then tap **File → Save** (or the save icon).
-5. Open chaturbate.com. You should see the app's Following screen.
+3. Open the install link above in Firefox and tap **Install**.
+4. Open chaturbate.com. You should see the app's Following screen.
 
-### Computer (Brave, Chrome or Firefox)
+**If the install link doesn't offer Install:** Firefox menu → Add-ons → **Tampermonkey** → **Dashboard** → the **+** tab → delete the sample text → paste the whole script → **File → Save**.
+
+### Computer (Brave, Chrome, Edge or Firefox)
 
 1. Install **Tampermonkey** (or Violentmonkey) from your browser's extension store. Brave can use the Chrome Web Store.
-2. Tampermonkey icon → **Create a new script** → delete the sample text → paste the script → **File → Save**.
+2. Open the install link above and click **Install**.
 3. Open chaturbate.com.
 
 If nothing changes: open `brave://extensions` (or `chrome://extensions`) → Tampermonkey → **Details** and turn on **Allow user scripts**. Then reload the page.
@@ -42,9 +45,8 @@ If nothing changes: open `brave://extensions` (or `chrome://extensions`) → Tam
 ### iPhone (Safari + Userscripts)
 
 1. Install **Userscripts** (free) from the App Store, open it once, and pick a folder for scripts (for example in iCloud Drive).
-2. Save `cb-chat-only.user.js` into that folder (AirDrop or iCloud Drive, then move it with the Files app).
+2. Open the install link above in Safari → **aA** (or the puzzle icon) → Userscripts → **Install**. Or save the file into the Userscripts folder.
 3. Settings → Apps → Safari → Extensions → **Userscripts** → turn it on and allow it on **chaturbate.com**.
-4. In Safari, open chaturbate.com → **aA** (or the puzzle icon) → Userscripts → make sure it's enabled.
 
 ### Recommended: start the script instantly
 
@@ -58,11 +60,9 @@ Without this, the site's own page can flash for a moment before the app covers i
 - **Android:** in Firefox, open chaturbate.com → menu → **Add to Home screen**. It's saved as **Chat** with a chat-bubble icon.
 - **iPhone:** Safari → Share → **Add to Home Screen**, named "Chat". Turn **Open as Web App** off, because Safari extensions may not run in web-app mode.
 
-## 3. Updating
+## Updating
 
-1. Get the new file (step 1).
-2. Tampermonkey → Dashboard → **CB Chat Only** → select all the text → paste the new version → **Save**.
-3. Reload chaturbate.com.
+Tampermonkey and Violentmonkey check for new versions by themselves (Tampermonkey: Dashboard → **Check for userscript updates** to check now). If you pasted the script by hand, paste the new version over it the same way.
 
 Your nicknames, notes, groups and settings are kept. To check which version you have, open ☰ → **About**.
 
@@ -122,7 +122,7 @@ Settings → Notifications: alerts when chosen people come online, and for new D
 
 ## Troubleshooting
 
-- **Something looks wrong:** ☰ → **About** → **Copy snapshot for Claude**, and paste it into the chat with a short description. It contains no messages, usernames or pictures. For video problems it also includes a log of what the Video button did.
+- **Something looks wrong:** ☰ → **About** → **Copy troubleshooting snapshot**, and paste it into your report (for example a GitHub issue) with a short description. It contains no messages, usernames or pictures. For video problems it also includes a log of what the Video button did.
 - **Still seeing the site flash:** set Inject Mode to Instant (see Install).
 - **A page looks broken:** temporarily disable the script in Tampermonkey to use the normal site, then save that page (Cmd+S → "Webpage, Complete") for fixing.
 - **To use the normal site:** turn off **Start on Following** and **App view** in Settings, or disable the script.
@@ -134,6 +134,7 @@ Settings → Notifications: alerts when chosen people come online, and for new D
 
 - `cb-chat-only.user.js`: the whole app, in one file with no build step.
 - `CHANGELOG.md`: what changed in each version.
+- `LICENSE`: MIT.
 - **Saved pages are never committed.** `.gitignore` excludes every `.html` file, `_files/` folders and `Saved pages/`, because they contain your username, login tokens and pictures.
 - **Testing:** the script is checked against saved copies of real pages (computer and phone layouts), served locally with stand-ins for the site's data and driven by headless Chrome. Those test pages and harness are kept out of the repository.
 - When making a change, bump `@version` and `VERSION` together, and add an entry to `CHANGELOG.md`.

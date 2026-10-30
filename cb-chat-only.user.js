@@ -1,7 +1,12 @@
 // ==UserScript==
 // @name         CB Chat Only
 // @namespace    cb-chat-only
-// @version      1.21.2
+// @homepageURL  https://github.com/nue-ax/cb-chat-only-userscript
+// @supportURL   https://github.com/nue-ax/cb-chat-only-userscript/issues
+// @updateURL    https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
+// @downloadURL  https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
+// @license      MIT
+// @version      1.21.3
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -19,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.21.2';
+  const VERSION = '1.21.3';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -60,7 +65,7 @@
   let nicks = {}; // lowercase username -> nickname
   // Video shown for one room only, while you're on that page. Never remembered: every room
   // (and every reload) opens with the video off; the Video button in the room shows it.
-  // A short log of what Video/Listen did, kept across the one reload, for "Copy snapshot for Claude".
+  // A short log of what Video/Listen did, kept across the one reload, for "Copy troubleshooting snapshot".
   const vlog = (msg) => {
     try {
       const l = JSON.parse(sessionStorage.getItem('cbc:vlog') || '[]');
@@ -3107,7 +3112,7 @@
 
       body.append(...group('About',
         item('Version', { value: VERSION }),
-        item('Copy snapshot for Claude', { desc: 'Page layout and app state for troubleshooting. No messages, names or pictures.', onclick: () => pushView('snapshot') }),
+        item('Copy troubleshooting snapshot', { desc: 'Page layout and app state for troubleshooting. No messages, names or pictures.', onclick: () => pushView('snapshot') }),
         item('List diagnostics', { desc: 'Details to share if the Following list looks wrong.', onclick: () => pushView('debug') }),
         item('Use the normal site', { desc: 'Turns off Start on Following and chat-only rooms.', onclick: async () => {
           await updateSettings({ followingHome: false, appMode: false }); closeSettings(); } })));
@@ -3249,7 +3254,7 @@
   }
 
   VIEWS.snapshot = {
-    title: () => 'Snapshot for Claude',
+    title: () => 'Troubleshooting snapshot',
     render(body) {
       const text = buildSnapshot();
       const box = el('textarea', { class: 'cbc-input cbc-mono', value: text, readOnly: true, style: 'min-height:240px' });
@@ -3257,7 +3262,7 @@
       const copy = async () => {
         box.select();
         try { await navigator.clipboard.writeText(text); } catch (e) { try { document.execCommand('copy'); } catch (err) { /* ignore */ } }
-        msg.textContent = ''; msg.append(el('div', { class: 'cbc-msg cbc-good' }, 'Copied. Paste it into your chat with Claude.'));
+        msg.textContent = ''; msg.append(el('div', { class: 'cbc-msg cbc-good' }, 'Copied. Paste it wherever you report the problem.'));
       };
       body.append(...group('What happened on this page', el('div', { class: 'cbc-pad' }, box, el('div', { class: 'cbc-row-btns' }, el('button', { class: 'cbc-btn cbc-acc', onclick: copy }, 'Copy')))));
       body.append(msg, note('Open this on the page that looks wrong (☰ → About), then Copy. It contains layout and settings only: no messages, usernames or pictures.'));
