@@ -2,6 +2,14 @@
 
 What changed in each version of CB Chat Only. The newest version is first.
 
+## 1.22
+- **Typing no longer covers the screen (phones):** when the keyboard opened, the site pinned the chat list in a way that clashed with the app's layout, so the list grew into a big box over everything and the message bar jumped to the top. The chat, video and message bar now stay in place, and the message bar sits above the keyboard.
+- **Staying logged in:** **Keep me signed in** on the Sign in card is now ticked by default, and if you untick it, that choice is remembered. Unticked, the login ends when the browser closes, which on phones happens all the time. The list loading no longer goes through the userscript manager unless the site's answer looks logged out, because those requests run outside the page and can change the site's cookies. Copy troubleshooting snapshot now includes a short log of login changes, with no names.
+- **Phone rooms look like the app everywhere:** Private, Tokens, Bio, More Rooms and the ••• menu with Users, Satisfied, Report Room and Chat Settings use your theme, with or without video. No more white boxes, unreadable dark text or the site's orange. Pop-ups such as the emoticon and @mention lists match too.
+- **The site's side menu and phone header** use your theme on pages the app doesn't redesign, with the logo, site theme switch, footer links and copyright line removed.
+- **GIFs:** a GIF link in a chat or room shows as a small **GIF · tap to show** button instead of the long address. Tapping it asks first, then shows the GIF. Links that can't be shown directly, such as Tenor pages, open in a new tab. The DMs list says "GIF" too.
+- **Narrow phones with video on:** the top bar has room for the name. 🔊 is icon only, and 🎧 returns when you hide the video.
+
 ## 1.21.3
 - **Automatic updates:** installed from the public link, Tampermonkey and Violentmonkey keep the script up to date by themselves.
 - The snapshot option in ☰ → About is now called **Copy troubleshooting snapshot**.

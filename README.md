@@ -92,6 +92,7 @@ Your nicknames, notes, groups and settings are kept. To check which version you 
 
 - The app's own chat screen: 📎 photos (shown only when you tap them), 😊 emoji, ⚡ quick replies, long-press to copy or quote, and a "New messages" line.
 - Unsent text is kept as a **draft**.
+- GIF links show as a **GIF · tap to show** button instead of the long address.
 - ☰ in a chat: search this chat, translate, export, mute, pin, or open their room.
 - Swipe right to go back.
 

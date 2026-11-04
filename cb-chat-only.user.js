@@ -6,7 +6,7 @@
 // @updateURL    https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
 // @downloadURL  https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
 // @license      MIT
-// @version      1.21.3
+// @version      1.22
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.21.3';
+  const VERSION = '1.22';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -59,7 +59,7 @@
     followSort: 'name', showOffline: true, chatFont: 15, msgMode: true, homeTab: 'following', notifyOn: false, notifyDms: false, dmStyle: true, roomStyle: true, hideChatImages: true, hideNotices: false, theme: 'midnight', hideTips: false, customDm: true,
     quickHide: true, shakeHide: false, hidePreviews: false, pinHash: '', lockAfter: 5,
     quickReplies: ['Hey! How are you?', 'Brb 🙂', 'Talk later 👋'], translateTo: '',
-    quietOn: false, quietFrom: '23:00', quietTo: '08:00', roomFilter: false, recentEmoji: [], discreetLogin: true, hideOnLeave: true, plainNotify: false,
+    quietOn: false, quietFrom: '23:00', quietTo: '08:00', roomFilter: false, recentEmoji: [], discreetLogin: true, keepSignedIn: true, hideOnLeave: true, plainNotify: false,
   };
   let settings = { ...DEFAULTS };
   let nicks = {}; // lowercase username -> nickname
@@ -397,7 +397,7 @@
   html.cbc-app.cbc-watch [data-cbc-video] { border-bottom:1px solid var(--cbc-line) !important; }
 
   /* Hide pictures & GIFs in chat (custom emoticons, animated GIFs, app banners). Regular emoji stay. */
-  html.cbc-nochatimg :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="chat-message"], [data-testid="room-notice"]) img:not(.emojiChat),
+  html.cbc-nochatimg :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="chat-message"], [data-testid="room-notice"]) img:not(.emojiChat):not(.cbc-reveal),
   html.cbc-nochatimg #messaging-container [data-testid="emoticonImg"] { display:none !important; }
   html.cbc-nochatimg :is(#ChatTabContainer, #mobile-room-root) [data-testid="chat-message"] * { background-image:none !important; }
   /* Hide tip and token buttons */
@@ -446,6 +446,8 @@
   #cbc-dm.cbc-qr-open .cbc-dm-qr { display:flex; }
   #cbc-dm .cbc-qr-chip { flex:none; padding:7px 12px; border-radius:999px; border:1px solid var(--cbc-border); background:var(--cbc-bg3); color:var(--cbc-fg); font:14px system-ui,sans-serif; cursor:pointer; white-space:nowrap; }
   #cbc-dm .cbc-dm-photo { display:block; margin:2px 0; padding:10px 12px; border-radius:12px; border:1px dashed var(--cbc-border); background:transparent; color:inherit; font:14px system-ui,sans-serif; cursor:pointer; }
+  .cbc-gif-btn { display:inline-block; margin:2px 0; padding:5px 10px; border-radius:10px; border:1px dashed var(--cbc-border) !important; background:transparent !important; color:inherit !important; font:500 13px system-ui,sans-serif !important; cursor:pointer; white-space:nowrap; touch-action:manipulation; }
+  img.cbc-gif { display:block; max-width:min(260px, 100%); max-height:320px; border-radius:12px; margin:2px 0; cursor:pointer; visibility:visible !important; }
   #cbc-dm img.cbc-reveal { display:block; max-width:min(260px, 100%); max-height:320px; border-radius:12px; margin:2px 0; }
   #cbc-dm .cbc-dm-tr { margin-top:5px; padding-top:5px; border-top:1px solid rgba(127,127,127,.3); font-size:calc(var(--cbc-chat-font) - 1px); opacity:.9; }
   #cbc-dm .cbc-dm-new { align-self:stretch; display:flex; align-items:center; gap:10px; margin:10px 0 4px; color:var(--cbc-acc); font-size:12px; font-weight:600; }
@@ -507,7 +509,7 @@
   html.cbc-app, html.cbc-msgs, html.cbc-home { background:var(--cbc-bg) !important; }
   /* Phone rooms: the site's own phone room (video strip + tabs + chat + message box) is moved up under
      our top bar as one piece. Nothing inside is resized: the site positions those parts in exact pixels. */
-  html.cbc-app #mobile-room-root { visibility:visible !important; top:var(--cbc-bar) !important; height:calc(100% - var(--cbc-bar)) !important;
+  html.cbc-app #mobile-room-root { visibility:visible !important; top:var(--cbc-bar) !important; height:calc(100% - var(--cbc-bar) - var(--cbc-kb, 0px)) !important;
     min-height:0 !important; z-index:1000 !important; }
   /* The video controls layer is pinned to the video strip; move it with the room so it can't cover the tabs */
   html.cbc-app #mobile-room-root #mobileVideoControls { top:var(--cbc-bar) !important; }
@@ -518,7 +520,10 @@
   html.cbc-app #mobile-room-root > #portrait-contents { bottom:0 !important; height:auto !important; }
   html.cbc-app #mobile-room-root #portrait-contents > div:not(#tab-room-header) { background:var(--cbc-bg) !important; }
   html.cbc-app #mobile-room-root #chatContents { display:flex !important; flex-direction:column !important; }
-  html.cbc-app #mobile-room-root #chatContents > .mobile-msg-list-wrapper { flex:1 1 auto !important; height:auto !important; min-height:0 !important; }
+  /* When the keyboard opens the site pins the message list and the player in place (fixed, measured from the bottom).
+     With our automatic height that list grew to its full length and covered the screen, so both stay in our layout. */
+  html.cbc-app #mobile-room-root #chatContents > .mobile-msg-list-wrapper { flex:1 1 auto !important; height:auto !important; min-height:0 !important; position:relative !important; top:auto !important; bottom:auto !important; }
+  html.cbc-app #mobile-room-root > #basePlayer { position:absolute !important; bottom:auto !important; }
   html.cbc-app #mobile-room-root #chatContents > .inputDiv { flex:none !important; position:relative !important; top:auto !important; bottom:auto !important; }
   /* Video hidden: no empty video box. The chat moves up over the player, which keeps its size
      (if it were shrunk, the site would resize its player to nothing and Show video would stay blank).
@@ -564,6 +569,87 @@
   html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="message-list-wrapper"], [data-testid="message-list"]) :is(table, tbody, tr, td, th) {
     background:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; border-color:var(--cbc-line) !important; }
   html.cbc-roomstyle.cbc-app :is(#ChatTabContainer, #mobile-room-root) :is([data-testid="message-list-wrapper"], [data-testid="message-list"]) :is(td, th) * { color:inherit !important; }
+  /* Every other phone room panel (Private, Tokens, Bio, More Rooms, the ••• menu with Users, Satisfied,
+     Report Room and Chat Settings) and the site's side menu. The site draws these with fixed light colours,
+     many of them inline. Anything without its own rule above takes the theme; :where keeps this weaker than those rules.
+     Name colours, colour swatches and switches keep their own colours. */
+  html.cbc-roomstyle :where(#portrait-contents, #pushmenu-container) :where(div, section, nav, ul, ol, li, p, span, b, strong, em, small, h1, h2, h3, h4, h5, h6, form, label, table, tbody, thead, tr, td, th, dl, dt, dd, a):where(:not(.username, .username *, .colorSwatch, .toggleButton, .checkboxComponent, .bubble, .bubble *, .slider, .slider *)) {
+    background-color:transparent !important; color:var(--cbc-fg) !important; border-color:var(--cbc-line) !important; box-shadow:none !important; text-shadow:none !important; }
+  html.cbc-roomstyle #portrait-contents :is(.MenuComponent, .ReportAbuse, .MobileSatisfactionComment, .MoreRoomsTabWrapper, .BioContent, .BioTab) { background-color:var(--cbc-bg) !important; color:var(--cbc-fg) !important; }
+  /* Things that pop up over the chat need a solid background */
+  html.cbc-roomstyle #mobile-room-root :is(.autocompleteModal, .TipCallout, .dropdown, [class*="Dropdown"], [class*="Popover"], [class*="Tooltip"]) { background-color:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; border-color:var(--cbc-line) !important; }
+  html.cbc-roomstyle #mobile-room-root .autocompleteModal .selectedEmoticon { background-color:var(--cbc-acc) !important; color:#fff !important; }
+  html.cbc-roomstyle #portrait-contents, html.cbc-roomstyle #portrait-contents * { font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif !important; }
+  /* tab strip */
+  html.cbc-roomstyle #tab-room-header { scrollbar-width:none; }
+  html.cbc-roomstyle #tab-room-header li.activeTab::after { background:var(--cbc-acc) !important; border-color:var(--cbc-acc) !important; }
+  html.cbc-roomstyle #tab-room-header .bubble { background:var(--cbc-acc) !important; color:#fff !important; }
+  html.cbc-roomstyle #tab-room-header .bubble * { color:#fff !important; }
+  html.cbc-roomstyle #tab-room-header .bubble:has(.numUnread:empty) { display:none !important; }
+  html.cbc-roomstyle #tab-room-header .roomMenuIcon { color:inherit !important; }
+  html.cbc-roomstyle #tab-room-header .tipIcon { display:none !important; }
+  /* links and secondary text */
+  html.cbc-roomstyle #portrait-contents :is(a, a *, .link, .UserList__refreshDiv) { color:var(--cbc-acc) !important; }
+  html.cbc-roomstyle #portrait-contents :is(.TokensTab__youHave, .UserList__anonUsersDiv, .MobileChatSettings__subheader, [data-testid="caution-message"], [data-testid="up-votes-count"], [data-testid="down-votes-count"]) { color:var(--cbc-dim) !important; }
+  /* Private tab: everything that isn't a message bubble is dim on the theme's background */
+  html.cbc-roomstyle #portrait-contents #messaging-container [data-testid="anonymous-message-view"], html.cbc-roomstyle #portrait-contents #messaging-container [data-testid="anonymous-message-view"] * { background-color:transparent !important; color:var(--cbc-dim) !important; }
+  html.cbc-roomstyle #portrait-contents #messaging-container [data-testid="anonymous-message-view"] a { color:var(--cbc-acc) !important; }
+  html.cbc-roomstyle #portrait-contents #messaging-container div:has(> [data-testid="dm-input"]), html.cbc-roomstyle #portrait-contents #messaging-container [data-testid="paid-messaging-menu-and-inputs"] { background-color:var(--cbc-bg2) !important; }
+  html.cbc-roomstyle #portrait-contents #messaging-container [data-testid="notices"], html.cbc-roomstyle #portrait-contents #messaging-container [data-testid="notices"] * { font-size:13px !important; line-height:1.4 !important; height:auto !important; max-height:none !important; overflow:visible !important; }
+  /* Buttons */
+  html.cbc-roomstyle #portrait-contents :is(.fanclubButton, .upgradeButton, .ReportAbuse__cancelBtn, .MobileSatisfactionComment__cancelBtn, .ButtonV2--secondary), html.cbc-roomstyle #portrait-contents :is(.fanclubButton, .upgradeButton, .ReportAbuse__cancelBtn, .MobileSatisfactionComment__cancelBtn) * {
+    background:var(--cbc-bg3) !important; color:var(--cbc-fg) !important; border-color:transparent !important; box-shadow:none !important; }
+  html.cbc-roomstyle #portrait-contents :is(.fanclubButton, .upgradeButton, .ReportAbuse__cancelBtn, .MobileSatisfactionComment__cancelBtn) { border-radius:12px !important; }
+  html.cbc-roomstyle #portrait-contents :is(.ReportAbuse__submitBtn, .MobileSatisfactionComment__submitBtn), html.cbc-roomstyle #portrait-contents :is(.ReportAbuse__submitBtn, .MobileSatisfactionComment__submitBtn) * {
+    background:var(--cbc-acc) !important; color:#fff !important; border-color:transparent !important; box-shadow:none !important; }
+  html.cbc-roomstyle #portrait-contents :is(.ReportAbuse__submitBtn, .MobileSatisfactionComment__submitBtn) { border-radius:12px !important; }
+  /* Form fields: report, satisfaction comment, chat settings */
+  html.cbc-roomstyle #portrait-contents :is(select, textarea, input[type="text"], input[type="number"], input:not([type]), .chat-settings-input:not(.toggle, .slider, .colorSwatch), .ReportAbuse__textBox, .ReportAbuse__categorySelect, .MobileSatisfactionComment__textBox) {
+    background-color:var(--cbc-input) !important; color:var(--cbc-fg) !important; border:1px solid var(--cbc-border) !important; border-radius:10px !important; box-shadow:none !important; font-size:16px !important; }
+  html.cbc-roomstyle #portrait-contents option { background:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle #portrait-contents [data-testid="chat-input"] { background:transparent !important; border:0 !important; border-radius:0 !important; font-size:16px !important; }
+  html.cbc-roomstyle #portrait-contents :is(.ReportAbuse__categoryRequiredMsg, .ReportAbuse__commentsRequiredMsg) { color:var(--cbc-bad) !important; }
+  html.cbc-roomstyle #portrait-contents .MobileChatSettings__header { color:var(--cbc-fg) !important; font-weight:600 !important; }
+  /* Switches and sliders */
+  html.cbc-roomstyle #portrait-contents .checkboxComponent.toggle { background-color:var(--cbc-border) !important; border-color:transparent !important; }
+  html.cbc-roomstyle #portrait-contents .checkboxComponent.toggle.checked { background-color:var(--cbc-acc) !important; }
+  html.cbc-roomstyle #portrait-contents [style*="rgb(246, 115, 0)"] { background-color:var(--cbc-acc) !important; }
+  html.cbc-roomstyle #portrait-contents input[type="range"], html.cbc-roomstyle #portrait-contents input[type="checkbox"] { accent-color:var(--cbc-acc); }
+  /* ••• menu rows */
+  html.cbc-roomstyle #portrait-contents .MenuLabel-container { background-color:transparent !important; border:0 !important; border-bottom:1px solid var(--cbc-line) !important; }
+  html.cbc-roomstyle #portrait-contents .MenuLabel-span { color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle #portrait-contents :is([data-testid="report-room-button"], .MenuLabel-container__reportAbuse .MenuLabel-span, [data-testid="report-menu-item"]) { color:var(--cbc-bad) !important; }
+  html.cbc-roomstyle.cbc-theme-light #portrait-contents .MenuLabel.chevron::before { filter:invert(1) !important; }
+  html.cbc-roomstyle #portrait-contents [data-testid="percent-score"] { color:var(--cbc-ok) !important; }
+  html.cbc-roomstyle #portrait-contents .RoomSatisfactionCard { background-color:var(--cbc-bg2) !important; border:0 !important; border-radius:14px !important; }
+  /* Users: name colours readable on the theme; no little gender pictures. The broadcaster isn't the site's orange. */
+  html.cbc-roomstyle #portrait-contents .UserList img { display:none !important; }
+  html.cbc-roomstyle #portrait-contents .UserList__wrapper { top:45px !important; }
+  html.cbc-roomstyle #portrait-contents .username.broadcaster { color:var(--cbc-acc2) !important; }
+  html.cbc-roomstyle:not(.cbc-theme-light) #portrait-contents .UserList .username:not(.broadcaster) { filter:brightness(1.5) saturate(1.1); }
+  /* Icons in the menus are the site's own dark drawings: visible, not blurred like pictures */
+  html.cbc-roomstyle.cbc-privacy #portrait-contents :is(.MenuLabel-container, .MobileSatisfactionScore, .RoomSatisfactionCard, .MobileChatSettings) img { filter:none !important; opacity:1 !important; }
+  html.cbc-roomstyle:not(.cbc-theme-light) #portrait-contents :is(.MobileSatisfactionScore, .RoomSatisfactionCard) img { filter:brightness(0) invert(1) !important; opacity:.75 !important; }
+  /* Tip-goal table on the Tokens tab */
+  html.cbc-roomstyle #portrait-contents .TokensTab :is(table, tbody, tr, td, th) { background-color:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; border-color:var(--cbc-line) !important; }
+  html.cbc-roomstyle #portrait-contents .TokensTab__tokenBar { background-color:var(--cbc-bg2) !important; border-top:1px solid var(--cbc-line) !important; }
+  html.cbc-roomstyle #portrait-contents .TokensTab__tokenBar .tokencount { color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle #portrait-contents .genderSelectionDiv { background-color:var(--cbc-bg2) !important; border-color:var(--cbc-line) !important; }
+  html.cbc-roomstyle #portrait-contents .genderSelectionDiv img { filter:brightness(0) invert(1) !important; opacity:.8 !important; }
+  /* The room-list cards under More Rooms */
+  html.cbc-roomstyle #portrait-contents :is(.MobileMoreRoomsList li, .RoomCardGrid li, .MobileMoreRoomsLikeThis__header) { border-color:var(--cbc-line) !important; }
+  /* The site's logo on the video */
+  html.cbc-app #mobile-room-root #basePlayer .cbLogo { display:none !important; }
+  /* The site's side menu and phone header, on pages we don't redesign */
+  html.cbc-roomstyle #pushmenu-container nav.pushmenu, html.cbc-roomstyle #pushmenu-container .pushmenu, html.cbc-roomstyle #pushmenu-container .language-selector-panel { background:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; }
+  html.cbc-roomstyle #pushmenu-container .pushmenu-link { background:transparent !important; border:0 !important; border-bottom:1px solid var(--cbc-line) !important; }
+  html.cbc-roomstyle #pushmenu-container a { color:var(--cbc-fg) !important; background:transparent !important; }
+  html.cbc-roomstyle #pushmenu-container .bottom-box a[href*="login"], html.cbc-roomstyle #pushmenu-container .bottom-box a[href*="signup"] { display:block !important; background:var(--cbc-bg3) !important; border-radius:12px !important; }
+  html.cbc-roomstyle #pushmenu-container :is(.darkmode-toggle-container, #mobile-social-media-icons, .bottom-link, [data-testid="copyright-text"]) { display:none !important; }
+  html.cbc-roomstyle #pushmenu-container img { filter:none !important; opacity:.8 !important; }
+  html.cbc-roomstyle:not(.cbc-theme-light) #pushmenu-container img { filter:brightness(0) invert(1) !important; }
+  html.cbc-roomstyle #static-header { background:var(--cbc-bg2) !important; color:var(--cbc-fg) !important; border-bottom:1px solid var(--cbc-line) !important; }
+  html.cbc-roomstyle #static-header #mheader-logo { visibility:hidden !important; }
   html.cbc-app #ChatTabContainer, html.cbc-app [data-cbc-panel] {
     visibility:visible !important; position:fixed !important; top:var(--cbc-bar) !important; left:0 !important; right:0 !important; bottom:0 !important;
     width:auto !important; height:auto !important; min-height:0 !important; max-width:none !important; margin:0 !important; z-index:1000 !important;
@@ -604,6 +690,8 @@
   #cbc-viewers .cbc-vg { color:var(--cbc-dim); font-size:15px; width:18px; text-align:center; }
   #cbc-viewers-btn { padding:7px 9px; font-size:16px; line-height:1; }
   #cbc-sound-btn { white-space:nowrap; }
+  /* Narrow phones with the video on: the name needs the room more than Listen does */
+  @media (max-width:430px) { html.cbc-watch #cbc-listen-btn { display:none; } #cbc-bar { gap:6px; } }
   html:not(.cbc-app) #cbc-viewers-btn, html:not(.cbc-app) #cbc-video-btn, html:not(.cbc-app) #cbc-listen-btn, html:not(.cbc-needsound) #cbc-sound-btn, html.cbc-home #cbc-back, html:not(.cbc-home) #cbc-refresh { display:none; }
   html:not(.cbc-dm-user) #cbc-watch-btn { display:none; }
   #cbc-bar .cbc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:none; border:0; color:inherit; font:inherit; text-align:left; padding:0; }
@@ -949,6 +1037,21 @@
     if (m3) { account.name = m3[1]; account.auth = true; }
     return account.name;
   }
+  // A short record of login changes (no names) for the troubleshooting snapshot.
+  function loginLog(msg) {
+    try {
+      const l = JSON.parse(localStorage.getItem('cbc:loginLog') || '[]');
+      l.push(new Date().toISOString().slice(0, 16).replace('T', ' ') + ' ' + msg);
+      localStorage.setItem('cbc:loginLog', JSON.stringify(l.slice(-20)));
+    } catch (e) { /* ignore */ }
+  }
+  function noteLoginState() {
+    if (account.auth === null) return;
+    const now = account.auth ? 'in' : 'out';
+    let last = '';
+    try { last = localStorage.getItem('cbc:loginState') || ''; localStorage.setItem('cbc:loginState', now); } catch (e) { return; }
+    if (last !== now) loginLog(`now logged ${now} (${location.pathname.split('/')[1] === 'auth' ? 'login page' : 'site'})`);
+  }
   let sessionCheck = null;
   function checkSession() {
     if (!sessionCheck) sessionCheck = doCheckSession().finally(() => { sessionCheck = null; });
@@ -957,6 +1060,7 @@
   async function doCheckSession() {
     try {
       const data = await getJSON('/accounts/ajax_check_session_authenticated');
+      if (account.auth === true && !data.authenticated) loginLog('login check said logged out while the page said logged in');
       account.auth = !!data.authenticated;
       if (!account.auth) account.name = '';
       account.checkFailed = false;
@@ -968,6 +1072,7 @@
     if (account.auth && account.name) rememberAccount(account.name);
     if (account.auth === false) continueSwitch();
     if (account.auth === false) forgetLists();
+    noteLoginState();
     renderAccountLine();
     return account;
   }
@@ -1149,6 +1254,7 @@
     // Narrow phones: shorter buttons so the name has room.
     const narrow = window.innerWidth < 430 && root.classList.contains('cbc-app');
     bar.querySelector('#cbc-video-btn').textContent = videoOn() ? (narrow ? 'Hide' : 'Hide video') : (narrow ? 'Video' : 'Show video');
+    bar.querySelector('#cbc-sound-btn').textContent = narrow ? '🔊' : '🔊 Sound';
     bar.querySelector('#cbc-listen-btn').title = audioOn() ? 'Stop listening' : 'Listen (audio only)';
     bar.querySelector('#cbc-back').onclick = () => goHome();
     bar.querySelector('#cbc-back').textContent = narrow ? '‹' : '‹ Following';
@@ -1403,8 +1509,6 @@
     return { list, unfiltered, total };
   }
 
-  // Which way of loading worked last time ('page' or 'manager'); tried first next time.
-  let loadVia = 'page';
   function setBusy() {
     const btn = document.getElementById('cbc-refresh');
     if (btn) btn.classList.toggle('cbc-spin', following.loading || dms.loading);
@@ -1418,16 +1522,15 @@
     try {
       const both = (viaGM) => Promise.all([fetchRooms('follow=true', viaGM), fetchRooms('follow=true&offline=true', viaGM)]);
       const session = checkSession(); // runs alongside the lists instead of before them
-      let via = loadVia;
-      let on;
-      let off;
-      try { [on, off] = await both(via === 'manager'); } catch (e) { if (via !== 'manager') throw e; via = 'page'; [on, off] = await both(false); }
-      if ((on.unfiltered || off.unfiltered) && via !== 'manager') {
+      // Always the page's own request first. The manager's requests run outside the page, and their
+      // answers can change the site's cookies, so they're only for when the page's answer looks logged out.
+      let via = 'page';
+      let [on, off] = await both(false);
+      if (on.unfiltered || off.unfiltered) {
         try { [on, off] = await both(true); via = 'manager'; } catch (e) { /* keep the filtered first answer */ }
       }
       await session;
       if (account.auth === false) throw new Error('login');
-      if (via !== loadVia) { loadVia = via; store.set('loadVia', via); }
       const onlineNames = new Set(on.list.map((r) => r.name.toLowerCase()));
       checkOnlineAlerts(on.list.map((r) => r.name));
       following.online = on.list;
@@ -1534,7 +1637,14 @@
       else if (f === 'id_rememberme') l.textContent = 'Keep me signed in';
     });
     const remember = form.querySelector('#id_rememberme');
-    if (remember) { const row = remember.closest('tr, .field-wrapper'); if (row) row.classList.add('cbc-lremember'); }
+    if (remember) {
+      const row = remember.closest('tr, .field-wrapper');
+      if (row) row.classList.add('cbc-lremember');
+      // Unticked, the login ends when the browser closes (phones close it all the time). On unless you turn it off.
+      remember.checked = settings.keepSignedIn !== false;
+      remember.addEventListener('change', () => updateSettings({ keepSignedIn: remember.checked }));
+      form.addEventListener('submit', () => loginLog(`sign in sent, keep signed in: ${remember.checked ? 'yes' : 'no'}`));
+    }
     const submit = form.querySelector('[type="submit"], button.login-button, [data-testid="login-button"]');
     if (submit) { if (submit.tagName === 'INPUT') submit.value = 'Sign in'; else submit.textContent = 'Sign in'; }
     const pass = form.querySelector('#id_password, input[type="password"]');
@@ -1833,7 +1943,7 @@
   function dmRow(t) {
     const nick = nicks[t.name.toLowerCase()];
     const draft = (dm.drafts[t.name.toLowerCase()] || '').trim();
-    const preview = settings.hidePreviews ? (t.unread ? 'New message' : 'Message') : t.tip ? `Tip · ${t.tip} tokens${t.text ? ' · ' + t.text : ''}` : t.media && !t.text ? 'Photo or video' : plainText(t.text);
+    const preview = settings.hidePreviews ? (t.unread ? 'New message' : 'Message') : t.tip ? `Tip · ${t.tip} tokens${t.text ? ' · ' + t.text : ''}` : t.media && !t.text ? 'Photo or video' : gifPreview(plainText(t.text));
     return el('div', { class: t.unread ? 'cbc-unread' : '', style: 'display:flex; align-items:center' },
       el('button', { class: 'cbc-person', onclick: () => goApp(dmUrl(t.name)) },
         avatar(t.name, following.online.some((r) => r.name.toLowerCase() === t.name.toLowerCase())),
@@ -2303,7 +2413,7 @@
       }
       if (m.text) {
         if (q) { const i = m.text.toLowerCase().indexOf(q); content.push(document.createTextNode(m.text.slice(0, i)), el('mark', {}, m.text.slice(i, i + q.length)), document.createTextNode(m.text.slice(i + q.length))); }
-        else content.push(document.createTextNode(m.text));
+        else content.push(...gifPieces(m.text, key));
       }
       if (dm.translate && !m.fromMe && dm.tr[m.id]) content.push(el('div', { class: 'cbc-dm-tr' }, '🌐 ' + dm.tr[m.id]));
       if (m.failed) content.push(el('div', { class: 'cbc-dm-note' }, m.error));
@@ -2321,6 +2431,78 @@
     if (scroll === 'bottom' || (scroll === 'auto' && nearBottom)) list.scrollTop = list.scrollHeight;
     else if (scroll === 'keep') list.scrollTop = prevTop + (list.scrollHeight - prevHeight); // stay on the same message
     else list.scrollTop = prevTop;
+  }
+
+  // ---------- GIFs sent as links ----------
+  // A GIF link shows as a small button instead of the long address; tapping it shows the GIF.
+  const GIF_URL = /https?:\/\/[^\s<>"']*?(?:\.gif(?:[?#][^\s<>"']*)?|(?:giphy\.com|gph\.is|tenor\.com)\/[^\s<>"']*)(?=$|[\s<>"'])/gi;
+  const gifSrc = (url) => {
+    const g = url.match(/giphy\.com\/(?:gifs|media|embed)\/(?:[^\s/?#]*-)?([a-z0-9]+)(?:[/?#]|$)/i);
+    if (g && !/\.gif([?#]|$)/i.test(url)) return `https://media.giphy.com/media/${g[1]}/giphy.gif`;
+    return /\.gif([?#]|$)/i.test(url) ? url : ''; // tenor and short links have no direct picture address
+  };
+  const safeLink = (url) => (/^https?:\/\//i.test(url) ? url : '');
+  const gifPreview = (text) => String(text || '').replace(GIF_URL, 'GIF');
+  function showGif(url, btn, stored) {
+    const src = gifSrc(url);
+    const open = () => { if (safeLink(url)) window.open(url, '_blank', 'noopener'); };
+    const show = () => {
+      if (!src) { open(); return; } // no picture to show here: open the link instead
+      if (stored) stored();
+      const img = el('img', { class: 'cbc-reveal cbc-gif', src, alt: 'GIF', onclick: (e) => { e.stopPropagation(); open(); }, onerror: () => { img.replaceWith(el('button', { class: 'cbc-gif-btn', type: 'button', onclick: (e) => { e.stopPropagation(); open(); } }, "GIF · couldn't show it here, open link")); } });
+      if (btn.isConnected) btn.replaceWith(img);
+    };
+    if (videoOn()) show();
+    else confirmDialog('Show GIF?', 'The GIF will be visible on your screen. Make sure nobody around can see it.', 'Show', show);
+  }
+  const gifButton = (url, stored) => {
+    const btn = el('button', { class: 'cbc-gif-btn', type: 'button', onclick: (e) => { e.preventDefault(); e.stopPropagation(); showGif(url, btn, stored); } }, '🎞 GIF · tap to show');
+    return btn;
+  };
+  // Message text as pieces: plain text, with a button for each GIF link (a shown one stays shown in this chat).
+  function gifPieces(text, key) {
+    const out = [];
+    let at = 0;
+    let n = 0;
+    for (const m of String(text).matchAll(GIF_URL)) {
+      if (m.index > at) out.push(document.createTextNode(text.slice(at, m.index)));
+      const id = `${key}:gif${n++}`;
+      const src = gifSrc(m[0]);
+      if (dm.revealed.has(id) && src) out.push(el('img', { class: 'cbc-reveal cbc-gif', src, alt: 'GIF', onclick: (e) => { e.stopPropagation(); if (safeLink(m[0])) window.open(m[0], '_blank', 'noopener'); } }));
+      else out.push(gifButton(m[0], () => { dm.revealed.add(id); }));
+      at = m.index + m[0].length;
+    }
+    if (at < text.length) out.push(document.createTextNode(text.slice(at)));
+    return out;
+  }
+  // The same in the site's own chat lines (room chat and the room's Private tab). Its text stays in
+  // place, just without the address, so the site can still update or remove the line.
+  function markGifs(node) {
+    const scope = node && node.nodeType === 1 ? node : node && node.parentElement;
+    if (!scope || !scope.closest || !roomName() && !isMessagesPath()) return;
+    const lines = scope.matches('[data-testid="chat-message-text"], [data-testid="message-contents"]') ? [scope]
+      : scope.closest('[data-testid="chat-message-text"], [data-testid="message-contents"]') ? [scope.closest('[data-testid="chat-message-text"], [data-testid="message-contents"]')]
+        : scope.querySelectorAll('[data-testid="chat-message-text"], [data-testid="message-contents"]');
+    for (const line of lines) {
+      if (line.closest(OUR_UI)) continue;
+      for (const a of line.querySelectorAll('a[href]')) {
+        GIF_URL.lastIndex = 0;
+        if (a.dataset.cbcGif || !GIF_URL.test(a.href)) continue;
+        a.dataset.cbcGif = '1';
+        a.style.setProperty('display', 'none', 'important');
+        a.after(gifButton(a.href));
+      }
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const texts = [];
+      while (walker.nextNode()) if (!walker.currentNode.parentElement.closest('a, .cbc-gif-btn')) texts.push(walker.currentNode);
+      for (const t of texts) {
+        const urls = t.nodeValue.match(GIF_URL);
+        if (!urls) continue;
+        t.nodeValue = t.nodeValue.replace(GIF_URL, '').replace(/\s+$/, '');
+        let after = t;
+        for (const u of urls) { const b = gifButton(u); after.parentNode.insertBefore(b, after.nextSibling); after = b; }
+      }
+    }
   }
 
   // Long-press (or right-click) a message: copy it or quote it in your reply.
@@ -3241,7 +3423,7 @@
       version: VERSION, when: new Date().toISOString(), browser: navigator.userAgent.replace(/\(([^)]*)\)/, (m, inner) => '(' + inner.split(';').slice(0, 2).join(';') + ')'),
       screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, keyboard: getComputedStyle(root).getPropertyValue('--cbc-kb').trim() },
       page: { path: scrub(location.pathname), params: [...new URLSearchParams(location.search).keys()], phoneSite: isPhoneSite(), title: document.title === 'Chat' || /^Chat · /.test(document.title) ? 'ours' : 'site' },
-      app: { classes: [...root.classList].filter((c) => c.startsWith('cbc-')), loggedIn: account.auth, dm: { open: !!dm.user, loaded: dm.loaded, failed: dm.failed, count: dm.messages.size },
+      app: { classes: [...root.classList].filter((c) => c.startsWith('cbc-')), loggedIn: account.auth, loginLog: (() => { try { return JSON.parse(localStorage.getItem('cbc:loginLog') || '[]'); } catch (e) { return []; } })(), dm: { open: !!dm.user, loaded: dm.loaded, failed: dm.failed, count: dm.messages.size },
         lists: { following: following.online.length + '/' + following.offline.length, dms: dms.threads.length }, settings: Object.fromEntries(Object.entries(settings).filter(([k]) => k !== 'nicknames')) },
       timing: { scriptStartMs: timing.start, ourViewMs: timing.view || null, firstPaintMs: fcp ? Math.round(fcp.startTime) : null,
         startedLate: fcp ? timing.start > fcp.startTime : null },
@@ -3753,6 +3935,7 @@
     for (const n of nodes) {
       if (!n.isConnected) continue;
       highlightRoom(n.nodeType === 1 ? n : null);
+      markGifs(n);
       scanNicks(n);
       if (!videoOn() && !audioOn() && n.nodeType === 1) {
         if (n instanceof HTMLVideoElement) silence(n);
@@ -3789,7 +3972,6 @@
     onlineLog = await store.get('onlineLog', []);
     localNotes = await store.get('notes', {});
     alertState = { ...alertState, ...(await store.get('alertState', {})) };
-    loadVia = await store.get('loadVia', 'page');
     const [cf, cd] = await Promise.all([store.get('cache:following', null), store.get('cache:dms', null)]);
     // Use saved lists only if they belong to whoever this page says is logged in.
     readAccountFromPage();
@@ -3802,10 +3984,12 @@
       if (!document.getElementById('cbc-style')) injectStyle();
       readAccountFromPage();
       if (account.auth === false) forgetLists(); // the page says logged out: drop saved lists before showing anything
+      noteLoginState();
       if (account.auth !== true) checkSession();
       buildBar();
       applyMode();
       highlightRoom(document.body);
+      markGifs(document.body);
       scanNicks(document.body);
       collectNames(document.body);
       observer.observe(root, { childList: true, subtree: true, characterData: true });
