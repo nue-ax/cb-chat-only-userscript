@@ -78,12 +78,15 @@ Your nicknames, notes, groups and settings are kept. To check which version you 
   - **Message:** a private conversation.
 - **DMs:** your conversations, with unread counts. 📌 Pinned and ★ Favourite chats sit at the top, and Archived chats are tucked away at the bottom.
 - **Settings:** everything else (see below).
+- **On a computer:** with a wide window, the list stays on the left and rooms and chats open on the right (Settings → *Two panes on wide screens*).
 - **⋯ next to anyone:** nickname, favourite, notes, pin, mute, archive, groups, notifications, block, profile.
 - **Search box:** finds names and last messages. In DMs, **Search all chats for "…"** looks through recent messages in every conversation.
 
 ### In a room
 
 - The top bar has **‹** (back), the name, **👥** (viewers), **🎧** (listen), **Video**, and **☰** (room options).
+- With the video on, **⛶** makes it full screen. One click or tap anywhere closes it and hides the video.
+- **Hide it instantly:** click or tap the video, or press **Esc**. **Esc twice** shows the clock screen. Video and sound stay off until you choose Video again.
 - Rooms always open **silent and with the video off**, even after a reload. Video and sound only come on when you tap **Video** or **🎧**, and only for that room.
 - **👥 Viewers:** everyone in the room, with the broadcaster, moderators, fan club and tippers first, plus search. Tap someone to message them or set a nickname.
 - **☰ → This chat:** Text size, Only mentions & friends, Hide pictures & GIFs, Hide app notices.
@@ -98,6 +101,7 @@ Your nicknames, notes, groups and settings are kept. To check which version you 
 
 ### Privacy
 
+- **Public mode** (on by default): rooms show only people's messages, explicit words are masked (tap a message to see it as written) and the wording is plainer. Turn it off in Settings → Privacy, or ☰ in a room.
 - **Quick hide:** double-tap the top bar and the screen turns into a plain clock. Double-tap to come back. Shake to hide is optional.
 - **App lock:** a 4-digit PIN (Settings → Privacy).
 - **Hide in app switcher:** the screen goes blank when you leave, so the recent-apps preview shows nothing.

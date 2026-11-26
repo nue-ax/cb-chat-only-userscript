@@ -2,6 +2,32 @@
 
 What changed in each version of CB Chat Only. The newest version is first.
 
+## 1.23
+- **Public mode** (on by default; Settings → Privacy, or ☰ in a room). The app works exactly as before, it just reads like an ordinary group chat, so it's easier to use around other people. Turn it off and everything shows as it was.
+  - **Rooms show only people's messages.** The room rules, "running these apps" lines, the room subject and its #hashtags, tip lines, tip menus, goal boards and bots are hidden. In Private, show prices and the site's warnings are hidden too.
+  - **Explicit words are masked** (f***) in chat, in user lists and in your DM previews and conversations. Tap a message to see it as written. Nicknames you set are shown as you wrote them.
+  - **Phone rooms look like a group chat:** just Chat, Private and the ••• menu (Users, chat settings, report). Tip moved to ☰ → **Send a tip**.
+  - **Plainer words in your lists:** "Active · 37 in chat" instead of "Live · 37 watching", and "Busy" instead of private or group show.
+- **Computer: two panes, like a desktop chat app.** On a wide window (1100 pixels or more), your Following and DMs list stays docked on the left, and rooms, conversations and settings open on the right. The person you're with is highlighted in the list, and one click takes you to someone else. With nothing open, the right side shows how many people are online and how many chats are unread. Switch it off in Settings → **Two panes on wide screens**.
+  - **While a room's video is on**, the list shrinks to a slim strip of pictures so the video gets the space. Hover a picture for the name. The **⇤** button in the top bar makes the list slim (or full again) any time.
+  - **▶ next to everyone online** opens their room with the video already showing. It asks first, like the Video button. Following → tap someone also offers **▶ Watch with video**, on phones too.
+- **Video shows the whole picture.** When you scrolled the chat, the site shrank its player and cropped the sides, and the app kept that crop after making the video full size again, so you saw a narrow, cut-off picture with grey bars. The crop is removed now. The site's own control bar no longer covers the bottom of the picture either. On a computer the video keeps its 16:9 shape at the top of its side instead of sitting in a tall black box.
+- **Hide it instantly:**
+  - **One click (or tap) on the video** hides it, and the sound goes off with it. You stay in the room with the chat.
+  - **Esc** does the same on a computer. **Esc twice quickly** jumps straight to the clock screen (Quick hide).
+  - **Quick hide now turns the video and sound off for good.** Coming back from the clock no longer starts the video again. Showing it again always asks first.
+  - When the video first shows, a short note says how to hide it.
+  - The clock screen's date no longer overlaps the time on a computer.
+- **Full screen video (computer and phone):** **⛶** in the top bar while the video is on. The video fills the screen. One click or tap anywhere (or Esc) closes it **and hides the video**, so you're straight back to chat only.
+- **Computer: a proper wide-screen layout.**
+  - **Rooms** sit in a centred column, so chat lines don't stretch across the whole screen.
+  - **Video on:** the video fills the left side and the chat is a column on the right, like a desktop app, instead of the video squeezing the chat underneath.
+  - **Conversations** (our DM screen) are centred too, with bubbles at a comfortable width.
+  - **Home and Settings** are a little wider on big screens.
+- **Computer room tabs in your theme:** the Users tab and the gear (chat settings) tab no longer look like the site. No more orange switches, tiny grey text or dark-blue dropdowns. Settings are grouped under small headings, and the gear tab has no stray message box.
+- **Tabs and message bar match the phone:** "Chat", "Message", "Users" instead of capitals, a rounded message box and a rounded **Send** button. Links in chat use your theme colour.
+- The site's page no longer shows through at the sides of the screen.
+
 ## 1.22
 - **Typing no longer covers the screen (phones):** when the keyboard opened, the site pinned the chat list in a way that clashed with the app's layout, so the list grew into a big box over everything and the message bar jumped to the top. The chat, video and message bar now stay in place, and the message bar sits above the keyboard.
 - **Staying logged in:** **Keep me signed in** on the Sign in card is now ticked by default, and if you untick it, that choice is remembered. Unticked, the login ends when the browser closes, which on phones happens all the time. The list loading no longer goes through the userscript manager unless the site's answer looks logged out, because those requests run outside the page and can change the site's cookies. Copy troubleshooting snapshot now includes a short log of login changes, with no names.
