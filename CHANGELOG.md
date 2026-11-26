@@ -2,6 +2,17 @@
 
 What changed in each version of CB Chat Only. The newest version is first.
 
+## 1.25
+- **Privacy blur** (off by default; Settings → Privacy, or ☰ in a room). When you haven't touched the screen for a few seconds, it blurs, so someone glancing over your shoulder can't read it. One tap clears it, and that tap doesn't press anything underneath. Choose 5 s, 10 s, 30 s or 1 min.
+- **Swipe to reply** in rooms: swipe a message to the right and your reply starts with @their name, with the keyboard open. On a computer, hover a message and press **↩**. Settings → App → *Swipe to reply*.
+- **New-messages line:** when you've scrolled up in a room, the site's "New" line (where the new messages start) and its "10+ new messages" button now show in the app's colours. Before, Public mode hid that line. Settings → App → *New-messages line*.
+
+## 1.24
+- **Choose what Public mode hides.** Settings → Privacy → **Public mode** (or ☰ in a room → *Choose what Public mode hides*) now has a switch for each part: hide the site's own lines, mask explicit words, simple phone tabs, hide prices in Private, and plain wording in your lists. The main switch still turns it all on or off at once.
+- **Video settings** (Settings → Privacy → **Video**):
+  - **Tap the video to hide it** can be turned off, if you'd rather only use Hide at the top or Esc.
+  - **Show the site's player buttons** (phone) brings back its own bar for pause, volume and quality. It's off by default because it covers the bottom of the picture.
+
 ## 1.23
 - **Public mode** (on by default; Settings → Privacy, or ☰ in a room). The app works exactly as before, it just reads like an ordinary group chat, so it's easier to use around other people. Turn it off and everything shows as it was.
   - **Rooms show only people's messages.** The room rules, "running these apps" lines, the room subject and its #hashtags, tip lines, tip menus, goal boards and bots are hidden. In Private, show prices and the site's warnings are hidden too.

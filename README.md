@@ -89,7 +89,9 @@ Your nicknames, notes, groups and settings are kept. To check which version you 
 - **Hide it instantly:** click or tap the video, or press **Esc**. **Esc twice** shows the clock screen. Video and sound stay off until you choose Video again.
 - Rooms always open **silent and with the video off**, even after a reload. Video and sound only come on when you tap **Video** or **🎧**, and only for that room.
 - **👥 Viewers:** everyone in the room, with the broadcaster, moderators, fan club and tippers first, plus search. Tap someone to message them or set a nickname.
-- **☰ → This chat:** Text size, Only mentions & friends, Hide pictures & GIFs, Hide app notices.
+- **Swipe a message to the right** to reply with @their name (on a computer, hover it and press **↩**).
+- Scrolled up? A **New messages** line marks where you left off, and a button takes you down to them.
+- **☰ → This chat:** Text size, Only mentions & friends, Privacy blur, Hide pictures & GIFs, Hide app notices.
 
 ### Conversations (DMs)
 
@@ -101,8 +103,9 @@ Your nicknames, notes, groups and settings are kept. To check which version you 
 
 ### Privacy
 
-- **Public mode** (on by default): rooms show only people's messages, explicit words are masked (tap a message to see it as written) and the wording is plainer. Turn it off in Settings → Privacy, or ☰ in a room.
+- **Public mode** (on by default): rooms show only people's messages, explicit words are masked (tap a message to see it as written) and the wording is plainer. Turn it off in Settings → Privacy, or ☰ in a room. Settings → Privacy → Public mode also has a switch for each part.
 - **Quick hide:** double-tap the top bar and the screen turns into a plain clock. Double-tap to come back. Shake to hide is optional.
+- **Privacy blur** (optional): the screen blurs after a few seconds without a touch, and one tap clears it.
 - **App lock:** a 4-digit PIN (Settings → Privacy).
 - **Hide in app switcher:** the screen goes blank when you leave, so the recent-apps preview shows nothing.
 - **Discreet everywhere:**
