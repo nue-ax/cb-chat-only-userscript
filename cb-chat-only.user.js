@@ -1360,6 +1360,24 @@
   function buildNickRe() {
     const keys = Object.keys(nicks).filter((k) => /^[a-z0-9_]+$/.test(k)).sort((a, b) => b.length - a.length);
     nickRe = keys.length ? new RegExp('(^|[^a-z0-9_])(' + keys.join('|') + ')(?![a-z0-9_])', 'gi') : null;
+    // For word masking in the site's chat: usernames you gave a nickname, and the nicknames themselves, are left as they are.
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const keep = [...keys, ...Object.values(nicks).filter((n) => typeof n === 'string' && n.trim()).map((n) => esc(n.trim()))].sort((a, b) => b.length - a.length);
+    keepRe = keep.length ? new RegExp(keep.join('|'), 'gi') : null;
+  }
+  let keepRe = null;
+  // Masks text with fn, except whole-word usernames-with-nicknames and nicknames inside it.
+  function maskKeeping(v, fn) {
+    if (!keepRe) return fn(v);
+    let out = '';
+    let at = 0;
+    for (const m of v.matchAll(keepRe)) {
+      const end = m.index + m[0].length;
+      if (m.index < at || /[a-z0-9_]/i.test(v.charAt(m.index - 1)) || /[a-z0-9_]/i.test(v.charAt(end))) continue; // part of a longer word
+      out += fn(v.slice(at, m.index)) + m[0];
+      at = end;
+    }
+    return out + fn(v.slice(at));
   }
 
   function nickTextNode(node) {
@@ -2250,15 +2268,20 @@
     setBusy();
     if (!dms.loaded) renderHome();
     try {
+      // Everything (up to 300 chats) the first time, when you tap ⟳, and every 10 minutes. In between,
+      // only the newest 50 are fetched, since anything that changed is at the top; the rest are kept.
+      const full = force || !dms.loaded || !dms.fullAt || Date.now() - dms.fullAt > 600000;
       const threads = [];
       for (let offset = 0; offset < 300; offset += 50) {
         const data = await getJSON(`/api/messaging/threads/?offset=${offset}&limit=50`);
         const page = data.threads || [];
         threads.push(...page);
-        if (page.length < 50) break;
+        if (page.length < 50 || !full) break;
       }
       const me = (account.name || '').toLowerCase();
       const seenNames = new Set();
+      const kept = full ? [] : dms.threads;
+      if (full) dms.fullAt = Date.now();
       dms.threads = threads.map((t) => {
         const other = t.other_user || {};
         return {
@@ -2270,7 +2293,7 @@
           media: !!t.has_media,
           tip: t.tip_amount,
         };
-      }).filter((t) => isUsername(t.name) && !seenNames.has(t.name.toLowerCase()) && seenNames.add(t.name.toLowerCase()))
+      }).concat(kept).filter((t) => isUsername(t.name) && !seenNames.has(t.name.toLowerCase()) && seenNames.add(t.name.toLowerCase()))
         .sort((a, b) => b.time - a.time);
       dms.error = '';
       dms.loaded = true;
@@ -2585,7 +2608,9 @@
     const real = realMessages().filter((m) => m.fromMe);
     for (const [k, t] of dm.messages) {
       if (!t.temp) continue;
-      if (real.some((m) => (t.text ? m.text === t.text : m.media > 0) && m.time >= t.time - 120000)) dm.messages.delete(k);
+      // "Now in the history" means a message of yours that wasn't there when you pressed Send. (Going by
+      // the clock instead left both copies on screen when the phone's clock was a few minutes off.)
+      if (real.some((m) => (t.text ? m.text === t.text : m.media > 0) && (t.known ? !t.known.has(dmMessageKey(m)) : m.time >= t.time - 120000))) dm.messages.delete(k);
     }
   }
 
@@ -2660,7 +2685,8 @@
     if ((!text && !files.length) || !dm.user) return;
     if (!account.name) readAccountFromPage();
     const to = dm.user;
-    const temp = { id: '', key: 'tmp' + Date.now() + Math.random(), temp: true, text, time: Date.now(), fromMe: true, media: files.length, pending: true, files };
+    const temp = { id: '', key: 'tmp' + Date.now() + Math.random(), temp: true, text, time: Date.now(), fromMe: true, media: files.length, pending: true, files,
+      known: new Set(realMessages().filter((m) => m.fromMe).map(dmMessageKey)) };
     dm.messages.set(temp.key, temp);
     renderDm('bottom');
     let mediaIds = [];
@@ -2738,7 +2764,7 @@
     document.body.append(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
-    try { await navigator.clipboard.writeText(text); toast('Saved as a file (and copied).'); } catch (e) { toast('Saved as a file.'); }
+    toast('Saved as a file.'); // only the file: a whole private chat is never put on the clipboard
   }
 
   function dayLabel(ms) {
@@ -2884,7 +2910,7 @@
         const v = t.nodeValue;
         if (!v || !v.trim()) continue;
         const isName = !!t.parentElement.closest('.username, [data-testid="chat-message-username"], [data-testid="username"]');
-        const out = isName ? maskName(v) : maskWords(v);
+        const out = maskKeeping(v, isName ? maskName : maskWords);
         if (out !== v) {
           if (!maskedNodes.has(t)) maskedNodes.set(t, v);
           t.nodeValue = out;
@@ -3292,11 +3318,26 @@
   function lockNow() {
     if (!settings.pinHash) { root.classList.remove('cbc-locked'); return; }
     if (lockEl) lockEl.remove();
+    // After 5 wrong tries there's a wait before the next one: 30 seconds, doubling each time, up to 15 minutes.
+    const readFails = () => { try { const f = JSON.parse(localStorage.getItem('cbc:pinFails') || '{}'); return { n: Number(f.n) || 0, until: Number(f.until) || 0 }; } catch (e) { return { n: 0, until: 0 }; } };
+    const hint = el('div', { class: 'cbc-lock-hint', style: 'min-height:20px; margin:12px 0 0; font-size:14px; color:var(--cbc-dim); text-align:center' });
+    const waitText = (ms) => { const s = Math.ceil(ms / 1000); return `Too many wrong tries. Try again in ${s >= 60 ? Math.ceil(s / 60) + ' min' : s + ' s'}.`; };
     const k = keypad(async (pin, wrong) => {
-      if (await hashPin(pin) === settings.pinHash) { root.classList.remove('cbc-locked'); markActive(); lockEl.remove(); lockEl = null; }
-      else wrong();
+      const f = readFails();
+      if (Date.now() < f.until) { hint.textContent = waitText(f.until - Date.now()); wrong(); return; }
+      if (await hashPin(pin) === settings.pinHash) {
+        try { localStorage.removeItem('cbc:pinFails'); } catch (e) { /* ignore */ }
+        root.classList.remove('cbc-locked'); markActive(); lockEl.remove(); lockEl = null;
+        return;
+      }
+      f.n++;
+      f.until = f.n >= 5 ? Date.now() + Math.min(30000 * 2 ** (f.n - 5), 900000) : 0;
+      try { localStorage.setItem('cbc:pinFails', JSON.stringify(f)); } catch (e) { /* ignore */ }
+      hint.textContent = f.until ? waitText(f.until - Date.now()) : 'Wrong PIN.';
+      wrong();
     });
-    lockEl = el('div', { id: 'cbc-lock' }, el('h2', {}, 'Enter PIN'), k.dots, k.pad,
+    { const f = readFails(); if (Date.now() < f.until) hint.textContent = waitText(f.until - Date.now()); }
+    lockEl = el('div', { id: 'cbc-lock' }, el('h2', {}, 'Enter PIN'), k.dots, k.pad, hint,
       el('button', { class: 'cbc-lock-link', onclick: () => {
         confirmDialog('Forgot your PIN?', 'This turns off the app lock and logs you out of Chaturbate on this browser. You can set a new PIN after logging back in.', 'Reset and log out', async () => {
           await updateSettings({ pinHash: '' });
@@ -3462,7 +3503,10 @@
 
   async function checkOnlineAlerts(onlineNames) {
     const now = new Set(onlineNames.map((n) => n.toLowerCase()));
-    const before = alertState.online ? new Set(alertState.online) : null;
+    // Only compare with a recent list. An old one (from yesterday, say) would make everyone who is
+    // online now look like they just arrived: a burst of alerts and wrong times in Online history.
+    const recent = !!alertState.online && Date.now() - (Number(alertState.at) || 0) < 15 * 60000;
+    const before = recent ? new Set(alertState.online) : null;
     if (before && alertsReady()) {
       for (const name of onlineNames) {
         const key = name.toLowerCase();
@@ -3471,6 +3515,7 @@
     }
     recordOnline(before, now);
     alertState.online = [...now];
+    alertState.at = Date.now();
     await store.set('alertState', alertState);
   }
 

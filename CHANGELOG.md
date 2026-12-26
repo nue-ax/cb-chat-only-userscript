@@ -12,6 +12,12 @@ What changed in each version of CB Chat Only. The newest version is first.
 - **Lighter on battery and data:** the offline part of Following refreshes every 10 minutes instead of every minute (⟳ still refreshes everything).
 - **Word masking leaves ordinary words alone:** cocktail, lush, Dickens, and names like document_guy, essex_lad or peacock22 are no longer starred.
 - **A little polish:** softer avatars, rounded rows that light up under your finger, unread chats tinted in your theme colour, dialogs and notes that fade in, a little depth on chat bubbles, and a clear ring around whatever the keyboard is on. Nothing moves if your device is set to reduce motion.
+- **No false "came online" alerts when you open the app.** The app no longer compares who is online with an old list from your last visit, so Online history shows real times too.
+- **Export chat only saves the file.** It no longer also copies the whole conversation to the clipboard.
+- **DMs list is lighter too:** between full refreshes (every 10 minutes, or ⟳) only the newest 50 chats are fetched.
+- **Nicknames and word masking no longer clash in room chat:** a name you gave a nickname is never starred first, and your nicknames are never starred.
+- **App lock slows down guessing:** after 5 wrong PINs there's a wait before the next try (30 seconds, doubling, up to 15 minutes).
+- **A sent message no longer shows twice** when the device's clock is a few minutes off.
 - Searching a translated chat no longer scrambles a message when the match is only in the translation.
 
 ## 1.25
