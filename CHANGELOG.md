@@ -11,6 +11,7 @@ What changed in each version of CB Chat Only. The newest version is first.
 - **App lock always asks at start** when a PIN is set, also when the browser has cleared its site data.
 - **Lighter on battery and data:** the offline part of Following refreshes every 10 minutes instead of every minute (⟳ still refreshes everything).
 - **Word masking leaves ordinary words alone:** cocktail, lush, Dickens, and names like document_guy, essex_lad or peacock22 are no longer starred.
+- **A little polish:** softer avatars, rounded rows that light up under your finger, unread chats tinted in your theme colour, dialogs and notes that fade in, a little depth on chat bubbles, and a clear ring around whatever the keyboard is on. Nothing moves if your device is set to reduce motion.
 - Searching a translated chat no longer scrambles a message when the match is only in the translation.
 
 ## 1.25

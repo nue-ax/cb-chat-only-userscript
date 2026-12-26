@@ -1048,6 +1048,51 @@
   #cbc-dialog { width:100%; max-width:360px; background:var(--cbc-bg2); color:var(--cbc-fg); border-radius:16px; padding:18px; font:15px/1.4 system-ui,sans-serif; box-sizing:border-box; }
   #cbc-dialog h3 { margin:0 0 8px; font-size:17px; }
   #cbc-dialog .cbc-row-btns { justify-content:flex-end; margin-top:16px; }
+
+  /* ---------- 1.26 polish: softer surfaces, gentle motion, clearer focus ---------- */
+  /* Avatars: a soft light from the top-left and a thin ring, instead of a flat disc */
+  .cbc-av { background-image:linear-gradient(140deg, rgba(255,255,255,.22), rgba(255,255,255,0) 55%, rgba(0,0,0,.18)) !important; box-shadow:inset 0 0 0 1px rgba(255,255,255,.10); text-shadow:0 1px 1px rgba(0,0,0,.25); }
+  .cbc-dot { box-shadow:0 0 0 0 rgba(46,204,113,.45); animation:cbc-pulse 2.6s ease-out infinite; }
+  @keyframes cbc-pulse { 0% { box-shadow:0 0 0 0 rgba(46,204,113,.45); } 70%, 100% { box-shadow:0 0 0 6px rgba(46,204,113,0); } }
+  /* Lists: rows are rounded cards that light up under your finger or mouse */
+  html:not(.cbc-rail) #cbc-home .cbc-list > div { margin:1px 8px; border-radius:14px; transition:background-color .15s ease; }
+  html:not(.cbc-rail) #cbc-home .cbc-list > div.cbc-sec, html:not(.cbc-rail) #cbc-home .cbc-list > div.cbc-empty { margin:0; border-radius:0; }
+  html:not(.cbc-rail) #cbc-home .cbc-person { padding:9px 8px; border-radius:14px; transition:background-color .15s ease, transform .1s ease; }
+  html:not(.cbc-rail) #cbc-home .cbc-person:active { transform:scale(.985); }
+  html:not(.cbc-rail) #cbc-home .cbc-unread { background:color-mix(in srgb, var(--cbc-acc) 9%, transparent); }
+  #cbc-home .cbc-more { border-radius:50%; transition:background-color .15s ease, color .15s ease; }
+  @media (hover:hover) { #cbc-home .cbc-more:hover { background:var(--cbc-bg3); color:var(--cbc-fg); } }
+  #cbc-home .cbc-sec { font-weight:700; font-size:11px; letter-spacing:.09em; padding-top:18px; }
+  #cbc-home .cbc-name { letter-spacing:-.005em; }
+  /* Tabs: one pill that holds the three choices, the chosen one raised */
+  #cbc-tabs button { transition:background-color .18s ease, color .18s ease, box-shadow .18s ease; }
+  #cbc-tabs button.cbc-on { box-shadow:0 1px 0 rgba(255,255,255,.06) inset, 0 2px 8px rgba(0,0,0,.22); }
+  .cbc-badge { background:var(--cbc-me); box-shadow:0 1px 4px rgba(0,0,0,.25); }
+  /* Search and other text boxes: the edge lights up in your theme colour while you type */
+  #cbc-home .cbc-search input, .cbc-input, #cbc-dm .cbc-dm-compose textarea { transition:border-color .15s ease, box-shadow .15s ease; }
+  #cbc-home .cbc-search input:focus, .cbc-input:focus, #cbc-dm .cbc-dm-compose textarea:focus { border-color:var(--cbc-acc); box-shadow:0 0 0 3px color-mix(in srgb, var(--cbc-acc) 28%, transparent); }
+  /* Buttons: a small press, and a clear ring when you move with the keyboard */
+  .cbc-btn, #cbc-dm .cbc-dm-send, #cbc-home .cbc-filters button { transition:background-color .15s ease, transform .1s ease, filter .15s ease; }
+  .cbc-btn:active, #cbc-dm .cbc-dm-send:active { transform:scale(.96); }
+  @media (hover:hover) { .cbc-btn:hover { filter:brightness(1.12); } }
+  :is(#cbc-bar, #cbc-tabs, #cbc-home, #cbc-settings, #cbc-dialog, #cbc-dm, #cbc-login, #cbc-coll) :is(button, a, input, textarea, select, label.cbc-item):focus-visible { outline:2px solid var(--cbc-acc); outline-offset:2px; }
+  /* Conversations: bubbles get a little depth and arrive softly */
+  #cbc-dm .cbc-dm-bubble { box-shadow:0 1px 2px rgba(0,0,0,.18); }
+  #cbc-dm .cbc-me .cbc-dm-bubble { box-shadow:0 2px 10px color-mix(in srgb, var(--cbc-acc) 30%, transparent); }
+  #cbc-dm .cbc-dm-row.cbc-new-in { animation:cbc-rise .22s ease-out; }
+  @keyframes cbc-rise { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:none; } }
+  /* Dialogs and the little notes at the bottom: fade and settle instead of popping */
+  #cbc-dialog-wrap { animation:cbc-fade .16s ease-out; -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+  #cbc-dialog { animation:cbc-pop .2s cubic-bezier(.2,.9,.3,1.1); box-shadow:0 18px 50px rgba(0,0,0,.45), 0 0 0 1px var(--cbc-line); border-radius:20px; padding:20px; }
+  #cbc-toast { animation:cbc-toast .22s ease-out; border-radius:14px; box-shadow:0 8px 28px rgba(0,0,0,.45), 0 0 0 1px var(--cbc-line); }
+  @keyframes cbc-fade { from { opacity:0; } to { opacity:1; } }
+  @keyframes cbc-pop { from { opacity:0; transform:translateY(10px) scale(.97); } to { opacity:1; transform:none; } }
+  @keyframes cbc-toast { from { opacity:0; transform:translate(-50%, 10px); } to { opacity:1; transform:translate(-50%, 0); } }
+  /* If your device is set to reduce motion, nothing moves */
+  @media (prefers-reduced-motion: reduce) {
+    #cbc-dialog-wrap, #cbc-dialog, #cbc-toast, .cbc-dot, #cbc-dm .cbc-dm-row.cbc-new-in { animation:none !important; }
+    #cbc-home .cbc-person, .cbc-btn, #cbc-dm .cbc-dm-send, #cbc-tabs button { transition:none !important; transform:none !important; }
+  }
   `;
 
   function injectStyle() {
@@ -2726,6 +2771,8 @@
     if (dm.unreadAtOpen && !q) { let n = 0; for (let j = msgs.length - 1; j >= 0; j--) { if (!msgs[j].fromMe) { n++; if (n === dm.unreadAtOpen) { newFrom = j; break; } } } }
     let newLine = null;
     let lastDay = '';
+    const shownBefore = dm.shownKeys; // messages already on screen: only new arrivals get the soft entrance
+    const shownNow = new Set();
     msgs.forEach((m, i) => {
       if (i === newFrom) { newLine = el('div', { class: 'cbc-dm-new' }, 'New messages'); frag.append(newLine); }
       const day = m.time ? dayLabel(m.time) : '';
@@ -2754,11 +2801,14 @@
         title: masked ? 'Tap to show as written' : null,
         onclick: m.failed ? () => { dm.messages.delete(m.key); sendDm(m.text, m.files); } : masked ? () => { dm.unmasked.add(key); dm.sig = ''; renderDm('keep'); } : null }, content);
       if (m.text) attachLongPress(bubble, () => messageMenu(m));
-      frag.append(el('div', { class: 'cbc-dm-row' + (m.fromMe ? ' cbc-me' : '') }, bubble));
+      shownNow.add(key);
+      const arrived = !!shownBefore && !shownBefore.has(key) && (!m.fromMe || m.temp);
+      frag.append(el('div', { class: 'cbc-dm-row' + (m.fromMe ? ' cbc-me' : '') + (arrived ? ' cbc-new-in' : '') }, bubble));
       const next = msgs[i + 1];
       const endOfRun = !next || next.fromMe !== m.fromMe || next.time - m.time > 10 * 60000;
       if (endOfRun && m.time) frag.append(el('div', { class: 'cbc-dm-time' }, m.pending ? 'Sending…' : new Date(m.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })));
     });
+    if (dm.loaded && !q) dm.shownKeys = shownNow;
     list.textContent = '';
     list.append(frag);
     if (newLine && scroll === 'bottom' && !dm.jumpedToNew) { dm.jumpedToNew = true; list.scrollTop = Math.max(0, newLine.offsetTop - 60); return; }
@@ -2929,9 +2979,11 @@
       const coarse = window.matchMedia && matchMedia('(pointer:coarse)').matches;
       const box = el('textarea', { rows: 1, placeholder: 'Message…', enterKeyHint: coarse ? 'enter' : 'send',
         oncompositionstart: () => { composing = true; }, oncompositionend: () => { composing = false; },
-        oninput: () => {
+        oninput: (e) => {
           // Phone keyboards can put the word they were still suggesting back into the box just after Send.
-          if (box.value.trim() && Date.now() - sent.at < 400 && sent.text.endsWith(box.value.trim())) box.value = '';
+          // (Only the keyboard's own word-in-progress counts, so fast typing of the next message is never eaten.)
+          const fromKeyboardWord = !!e && (e.isComposing || e.inputType === 'insertCompositionText');
+          if (fromKeyboardWord && box.value.trim().length > 1 && Date.now() - sent.at < 400 && sent.text.endsWith(box.value.trim())) box.value = '';
           box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 120) + 'px'; sendBtn.disabled = !box.value.trim(); setDraft(box.value);
         },
         // Computer: Enter sends, Shift+Enter is a new line. Phone: the keyboard's Enter is a new line; use Send.
@@ -2981,7 +3033,7 @@
       document.addEventListener('visibilitychange', () => { if (!document.hidden && root.classList.contains('cbc-customdm')) { loadDmHistory(false); scheduleDmPoll(true); } });
     }
     if (dm.user !== user) {
-      dm.user = user; dm.messages = new Map(); dm.failed = false; dm.loaded = false; dm.olderDone = false; dm.sig = ''; dm.query = ''; dm.revealed = new Set(); dm.tr = {}; dm.translate = false; dm.unreadAtOpen = 0; dm.jumpedToNew = false;
+      dm.user = user; dm.messages = new Map(); dm.failed = false; dm.loaded = false; dm.olderDone = false; dm.sig = ''; dm.query = ''; dm.revealed = new Set(); dm.tr = {}; dm.translate = false; dm.unreadAtOpen = 0; dm.jumpedToNew = false; dm.shownKeys = null;
       dm.el.classList.remove('cbc-searching', 'cbc-qr-open', 'cbc-emoji-open');
       // Opened from "Search all chats": start with this chat's search showing the same words.
       let cq = '';
