@@ -6,7 +6,7 @@
 // @updateURL    https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
 // @downloadURL  https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
 // @license      MIT
-// @version      1.25
+// @version      1.26
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.25';
+  const VERSION = '1.26';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -1122,14 +1122,21 @@
     setTimeout(() => t.remove(), 5000);
   }
   // Public mode: explicit words show as f***. Whole words in messages; inside usernames too (a nickname you set is shown as is).
-  const RUDE = /\b(?:fuck\w*|cum(?:s|ming|shot|show|slut)?|cock\w*|dick\w*|puss(?:y|ies)|tit(?:s|ty|ties)|boob\w*|ass(?:hole|holes|es)?|anal|sex\w*|porn\w*|horny|nudes?|naked|slut\w*|whore\w*|squirt\w*|milf\w*|bdsm|fetish\w*|blow ?jobs?|hand ?jobs?|dildo\w*|orgasm\w*|nipples?|penis|vagina\w*|clit\w*|cunt\w*|creampie\w*|deepthroat\w*|lovense|lush|striptease|twerk\w*|kinky|spank\w*|bondage|bukkake|gangbang\w*|threesome)\b/gi;
+  const RUDE = /\b(?:fuck\w*|cum(?:s|ming|shot|show|slut)?|cock(?!tail|pit|ney|atoo|erel|roach)\w*|dick(?!ens|son|inson|erson)\w*|puss(?:y|ies)|tit(?:s|ty|ties)|boob\w*|ass(?:hole|holes|es)?|anal|sex(?!t(?:et|ant|on|uple))\w*|porn\w*|horny|nudes?|naked|slut\w*|whore\w*|squirt\w*|milf\w*|bdsm|fetish\w*|blow ?jobs?|hand ?jobs?|dildo\w*|orgasm\w*|nipples?|penis|vagina\w*|clit\w*|cunt\w*|creampie\w*|deepthroat\w*|lovense(?: lush)?|striptease|twerk\w*|kinky|spank\w*|bondage|bukkake|gangbang\w*|threesome)\b/gi;
   const RUDE_IN_NAMES = /fuck|cum|cock|dick|puss|tits|titt|boob|anal|sex|porn|horny|nude|naked|slut|whore|squirt|milf|dildo|orgasm|nipple|penis|vagina|clit|cunt|creampie|deepthroat|kinky|spank|bondage|gangbang|booty|thicc/gi;
   const starOut = (w) => w.charAt(0) + '*'.repeat(Math.max(2, w.length - 1));
   const publicOn = () => settings.publicMode !== false;
   // Each part of Public mode has its own switch (Settings → Privacy → Public mode).
   const pmOn = (part) => publicOn() && settings['pm' + part] !== false;
   const maskWords = (t) => (pmOn('Mask') ? String(t).replace(RUDE, starOut) : String(t));
-  const maskName = (n) => (pmOn('Mask') ? String(n).replace(RUDE_IN_NAMES, starOut) : String(n));
+  // Ordinary words that happen to contain one of those (document, cucumber, Essex, canal, Dickson, peacock…) are left alone.
+  const NAME_OK = /document|cucumber|circum|accum|incumb|cumul|cumbr|(?:es|sus|wes|middle|uni)sex|canal|banal|anal(?:y|og)|dick(?:son|ens|inson|erson)|cock(?:tail|pit|ney|atoo)|(?:pea|han|hitch|bab|wood|shuttle|al)cock/gi;
+  const maskName = (n) => {
+    const s = String(n);
+    if (!pmOn('Mask')) return s;
+    const ok = [...s.matchAll(NAME_OK)].map((m) => [m.index, m.index + m[0].length]);
+    return s.replace(RUDE_IN_NAMES, (w, at) => (ok.some(([a, b]) => at >= a && at + w.length <= b) ? w : starOut(w)));
+  };
   const showName = (u) => nicks[(u || '').toLowerCase()] || maskName(u || '');
   const avatarColor = (name) => {
     let h = 0;
@@ -1740,9 +1747,25 @@
     return window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'midnight';
   }
 
-  async function updateSettings(patch) {
+  // Saving a setting: this tab's copy changes at once; the saved copy is read again first and only
+  // the switches changed here are written on top, so an older tab can't undo what another tab changed.
+  let settingsPatch = {};
+  let settingsSave = Promise.resolve();
+  function patchSettings(patch) {
     settings = { ...settings, ...patch };
-    await store.set('settings', settings);
+    settingsPatch = { ...settingsPatch, ...patch };
+    settingsSave = settingsSave.then(async () => {
+      const mine = settingsPatch;
+      if (!Object.keys(mine).length) return;
+      settingsPatch = {};
+      const saved = await store.get('settings', {});
+      settings = { ...DEFAULTS, ...(saved && typeof saved === 'object' ? saved : {}), ...mine, ...settingsPatch };
+      await store.set('settings', settings);
+    }).catch(() => { /* keep going */ });
+    return settingsSave;
+  }
+  async function updateSettings(patch) {
+    await patchSettings(patch);
     applyMode();
     renderFollowing();
   }
@@ -1799,24 +1822,32 @@
     setBusy();
     if (!following.loaded) renderFollowing();
     try {
-      const both = (viaGM) => Promise.all([fetchRooms('follow=true', viaGM), fetchRooms('follow=true&offline=true', viaGM)]);
+      // The offline list is long and hardly changes, so it's only fetched every 10 minutes (or when you
+      // tap ⟳). In between, whoever just went offline is moved over from the online list.
+      const wantOffline = force || !following.offAt || Date.now() - following.offAt > 600000;
+      const both = (viaGM) => Promise.all([fetchRooms('follow=true', viaGM), wantOffline ? fetchRooms('follow=true&offline=true', viaGM) : null]);
       const session = checkSession(); // runs alongside the lists instead of before them
       // Always the page's own request first. The manager's requests run outside the page, and their
       // answers can change the site's cookies, so they're only for when the page's answer looks logged out.
       let via = 'page';
       let [on, off] = await both(false);
-      if (on.unfiltered || off.unfiltered) {
+      if (on.unfiltered || (off && off.unfiltered)) {
         try { [on, off] = await both(true); via = 'manager'; } catch (e) { /* keep the filtered first answer */ }
       }
       await session;
       if (account.auth === false) throw new Error('login');
       const onlineNames = new Set(on.list.map((r) => r.name.toLowerCase()));
       checkOnlineAlerts(on.list.map((r) => r.name));
+      const unfiltered = on.unfiltered || !!(off && off.unfiltered);
+      const offNames = new Set();
+      const offline = (off ? off.list : [...following.offline, ...following.online.map((r) => ({ name: r.name, status: 'offline', viewers: 0 }))])
+        .filter((r) => !onlineNames.has(r.name.toLowerCase()) && !offNames.has(r.name.toLowerCase()) && offNames.add(r.name.toLowerCase()));
       following.online = on.list;
-      following.offline = off.list.filter((r) => !onlineNames.has(r.name.toLowerCase()));
-      following.note = on.unfiltered || off.unfiltered
+      following.offline = offline;
+      if (off) { following.offAt = Date.now(); following.offNote = unfiltered; }
+      following.note = unfiltered || following.offNote
         ? "The site didn't filter this list to people you follow, so only rooms it marks as followed are shown. Tell me if anyone's missing." : '';
-      following.debug = { via, onlineTotal: on.total, offlineTotal: off.total, online: following.online.length, offline: following.offline.length, unfiltered: on.unfiltered || off.unfiltered };
+      following.debug = { via, onlineTotal: on.total, offlineTotal: off ? off.total : 'not refreshed this time', online: following.online.length, offline: following.offline.length, unfiltered };
       following.error = '';
       following.loaded = true;
       following.at = Date.now();
@@ -2293,7 +2324,7 @@
       openSettings('main', undefined, true);
     } else {
       if (settingsEl) closeSettings(true);
-      if (settings.homeTab !== key) { settings.homeTab = key; store.set('settings', settings); }
+      if (settings.homeTab !== key) patchSettings({ homeTab: key });
       if (key === 'dms') loadDms(false); else loadFollowing(false);
       if (homeEl) homeEl.scrollTop = 0;
     }
@@ -2472,14 +2503,23 @@
   };
 
   // Unsent text per chat, kept on the device so it survives closing the app.
+  // now: save straight away (used when a message is sent, so a sent message can never come back as a draft).
   let draftTimer = null;
-  function setDraft(text) {
+  const saveDrafts = () => { clearTimeout(draftTimer); draftTimer = null; store.set('drafts', dm.drafts); };
+  function setDraft(text, now) {
     const k = (dm.user || '').toLowerCase();
-    if (!k || (dm.drafts[k] || '') === (text.trim() ? text : '')) return;
-    if (text.trim()) dm.drafts[k] = text; else delete dm.drafts[k];
-    clearTimeout(draftTimer);
-    draftTimer = setTimeout(() => store.set('drafts', dm.drafts), 400);
+    if (!k) return;
+    if ((dm.drafts[k] || '') !== (text.trim() ? text : '')) {
+      if (text.trim()) dm.drafts[k] = text; else delete dm.drafts[k];
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(saveDrafts, 400);
+    }
+    if (now) saveDrafts();
   }
+  // Closing the browser or leaving the tab right after typing: save what's pending first.
+  const flushDrafts = () => { if (draftTimer) saveDrafts(); };
+  window.addEventListener('pagehide', flushDrafts);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushDrafts(); });
   const realMessages = () => [...dm.messages.values()].filter((m) => !m.temp);
   function dmMessageKey(m) { return m.id ? 'id:' + m.id : `t:${m.time}|${m.fromMe}|${m.text}`; }
   function parseDm(raw) {
@@ -2526,6 +2566,13 @@
       if (firstLoad) dm.unreadAtOpen = Number(data.num_unread) || (dms.threads.find((t) => t.name.toLowerCase() === user.toLowerCase()) || {}).unread || 0;
       dm.failed = false;
       dm.loaded = true;
+      // A saved draft that is word for word your latest message here was already sent: drop it,
+      // so it isn't sitting in the box waiting to be sent a second time.
+      if (firstLoad && dm.draftRestored && dm.box && dm.box.value === dm.draftRestored) {
+        const mineSent = realMessages().filter((m) => m.fromMe).sort((a, b) => b.time - a.time)[0];
+        if (mineSent && mineSent.text.trim() === dm.draftRestored.trim()) { dm.box.value = ''; setDraft('', true); dm.box.dispatchEvent(new Event('input')); }
+      }
+      dm.draftRestored = '';
       renderDm(firstLoad ? 'bottom' : older ? 'keep' : 'auto');
       if (dm.translate && changed) translateDm();
     } catch (e) {
@@ -2696,7 +2743,8 @@
         }
       }
       if (m.text) {
-        if (q) { const i = m.text.toLowerCase().indexOf(q); content.push(document.createTextNode(m.text.slice(0, i)), el('mark', {}, m.text.slice(i, i + q.length)), document.createTextNode(m.text.slice(i + q.length))); }
+        if (q && m.text.toLowerCase().indexOf(q) < 0) content.push(document.createTextNode(m.text)); // the match is in the translation below
+        else if (q) { const i = m.text.toLowerCase().indexOf(q); content.push(document.createTextNode(m.text.slice(0, i)), el('mark', {}, m.text.slice(i, i + q.length)), document.createTextNode(m.text.slice(i + q.length))); }
         else content.push(...gifPieces(dm.unmasked.has(key) ? m.text : maskWords(m.text), key));
       }
       if (dm.translate && !m.fromMe && dm.tr[m.id]) content.push(el('div', { class: 'cbc-dm-tr' }, '🌐 ' + dm.tr[m.id]));
@@ -2725,24 +2773,32 @@
   const gifSrc = (url) => {
     const g = url.match(/giphy\.com\/(?:gifs|media|embed)\/(?:[^\s/?#]*-)?([a-z0-9]+)(?:[/?#]|$)/i);
     if (g && !/\.gif([?#]|$)/i.test(url)) return `https://media.giphy.com/media/${g[1]}/giphy.gif`;
-    return /\.gif([?#]|$)/i.test(url) ? url : ''; // tenor and short links have no direct picture address
+    // Shown in place only from the well-known GIF services. A ".gif" address on any other server could
+    // belong to whoever sent it, and loading it would tell them your IP address: those open as links.
+    return /\.gif([?#]|$)/i.test(url) && GIF_HOSTS.test(gifHost(url)) ? url : ''; // tenor pages and short links have no direct picture address
   };
+  const GIF_HOSTS = /(^|\.)(giphy\.com|tenor\.com|tenor\.googleapis\.com)$/i;
+  const gifHost = (url) => { try { return new URL(url).hostname; } catch (e) { return ''; } };
   const safeLink = (url) => (/^https?:\/\//i.test(url) ? url : '');
   const gifPreview = (text) => String(text || '').replace(GIF_URL, 'GIF');
   function showGif(url, btn, stored) {
     const src = gifSrc(url);
-    const open = () => { if (safeLink(url)) window.open(url, '_blank', 'noopener'); };
+    const open = () => { if (safeLink(url)) window.open(url, '_blank', 'noopener,noreferrer'); };
+    if (!src) { // no picture to show here: it's a link to another site, so say where it goes first
+      if (!safeLink(url)) return;
+      confirmDialog('Open this link?', `It opens ${gifHost(url) || 'another site'} in a new tab. That site isn't part of this app: it will see your IP address, and whatever it shows will be on your screen.`, 'Open link', open);
+      return;
+    }
     const show = () => {
-      if (!src) { open(); return; } // no picture to show here: open the link instead
       if (stored) stored();
-      const img = el('img', { class: 'cbc-reveal cbc-gif', src, alt: 'GIF', onclick: (e) => { e.stopPropagation(); open(); }, onerror: () => { img.replaceWith(el('button', { class: 'cbc-gif-btn', type: 'button', onclick: (e) => { e.stopPropagation(); open(); } }, "GIF · couldn't show it here, open link")); } });
+      const img = el('img', { class: 'cbc-reveal cbc-gif', src, alt: 'GIF', referrerPolicy: 'no-referrer', onclick: (e) => { e.stopPropagation(); open(); }, onerror: () => { img.replaceWith(el('button', { class: 'cbc-gif-btn', type: 'button', onclick: (e) => { e.stopPropagation(); open(); } }, "GIF · couldn't show it here, open link")); } });
       if (btn.isConnected) btn.replaceWith(img);
     };
     if (videoOn()) show();
     else confirmDialog('Show GIF?', 'The GIF will be visible on your screen. Make sure nobody around can see it.', 'Show', show);
   }
   const gifButton = (url, stored) => {
-    const btn = el('button', { class: 'cbc-gif-btn', type: 'button', onclick: (e) => { e.preventDefault(); e.stopPropagation(); showGif(url, btn, stored); } }, '🎞 GIF · tap to show');
+    const btn = el('button', { class: 'cbc-gif-btn', type: 'button', onclick: (e) => { e.preventDefault(); e.stopPropagation(); showGif(url, btn, stored); } }, gifSrc(url) ? '🎞 GIF · tap to show' : '🔗 GIF link · tap to open');
     return btn;
   };
   // Message text as pieces: plain text, with a button for each GIF link (a shown one stays shown in this chat).
@@ -2754,7 +2810,7 @@
       if (m.index > at) out.push(document.createTextNode(text.slice(at, m.index)));
       const id = `${key}:gif${n++}`;
       const src = gifSrc(m[0]);
-      if (dm.revealed.has(id) && src) out.push(el('img', { class: 'cbc-reveal cbc-gif', src, alt: 'GIF', onclick: (e) => { e.stopPropagation(); if (safeLink(m[0])) window.open(m[0], '_blank', 'noopener'); } }));
+      if (dm.revealed.has(id) && src) out.push(el('img', { class: 'cbc-reveal cbc-gif', src, alt: 'GIF', referrerPolicy: 'no-referrer', onclick: (e) => { e.stopPropagation(); if (safeLink(m[0])) window.open(m[0], '_blank', 'noopener,noreferrer'); } }));
       else out.push(gifButton(m[0], () => { dm.revealed.add(id); }));
       at = m.index + m[0].length;
     }
@@ -2865,19 +2921,35 @@
     box.dispatchEvent(new Event('input'));
     box.setSelectionRange(a + e.length, a + e.length);
     const recent = [e, ...(settings.recentEmoji || []).filter((x) => x !== e)].slice(0, 8);
-    settings.recentEmoji = recent; store.set('settings', settings);
+    patchSettings({ recentEmoji: recent });
   }
 
   function openDmScreen(user) {
     if (!dm.el) {
       const coarse = window.matchMedia && matchMedia('(pointer:coarse)').matches;
       const box = el('textarea', { rows: 1, placeholder: 'Message…', enterKeyHint: coarse ? 'enter' : 'send',
-        oninput: () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 120) + 'px'; sendBtn.disabled = !box.value.trim(); setDraft(box.value); },
+        oncompositionstart: () => { composing = true; }, oncompositionend: () => { composing = false; },
+        oninput: () => {
+          // Phone keyboards can put the word they were still suggesting back into the box just after Send.
+          if (box.value.trim() && Date.now() - sent.at < 400 && sent.text.endsWith(box.value.trim())) box.value = '';
+          box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 120) + 'px'; sendBtn.disabled = !box.value.trim(); setDraft(box.value);
+        },
         // Computer: Enter sends, Shift+Enter is a new line. Phone: the keyboard's Enter is a new line; use Send.
         onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing && ((e.ctrlKey || e.metaKey) || (!e.shiftKey && !coarse))) { e.preventDefault(); doSend(); } } });
       const sendBtn = el('button', { class: 'cbc-dm-send', disabled: true, onclick: () => doSend(),
         onpointerdown: (e) => e.preventDefault() }, 'Send'); // keeps the keyboard open on phones
-      const doSend = () => { const t = box.value; if (!t.trim()) return; box.value = ''; setDraft(''); box.dispatchEvent(new Event('input')); sendDm(t); box.focus(); };
+      let composing = false;
+      const sent = { text: '', to: '', at: 0 };
+      const doSend = () => {
+        const t = box.value;
+        if (!t.trim()) return;
+        // The same text to the same person twice within 3 seconds is a double tap, not a second message.
+        const again = sent.text === t.trim() && sent.to === dm.user && Date.now() - sent.at < 3000;
+        if (composing) { box.blur(); composing = false; } // ends the keyboard's word-in-progress, so it can't come back
+        box.value = ''; setDraft('', true); box.dispatchEvent(new Event('input'));
+        if (!again) { Object.assign(sent, { text: t.trim(), to: dm.user, at: Date.now() }); sendDm(t); }
+        box.focus();
+      };
       dm.box = box;
       const fileIn = el('input', { type: 'file', accept: 'image/*', multiple: true, style: 'display:none',
         onchange: () => { const files = [...fileIn.files]; fileIn.value = ''; if (files.length) { const t = box.value; box.value = ''; setDraft(''); box.dispatchEvent(new Event('input')); sendDm(t, files); } } });
@@ -2916,6 +2988,7 @@
       try { cq = sessionStorage.getItem('cbc:chatQuery') || ''; sessionStorage.removeItem('cbc:chatQuery'); } catch (e) { /* ignore */ }
       if (cq) { dm.query = cq; dm.searchIn.value = cq; dm.el.classList.add('cbc-searching'); }
       dm.box.value = dm.drafts[user.toLowerCase()] || ''; // each conversation keeps its own unsent text, saved on the device
+      dm.draftRestored = dm.box.value;
       dm.box.dispatchEvent(new Event('input'));
       renderDm('bottom');
     }
@@ -3259,7 +3332,7 @@
       // replace: used when the current page should not stay in history (the inbox redirect), so Back can't loop.
       try { history[opts.replace ? 'replaceState' : 'pushState']({ cbcHome: true }, '', '/followed-cams/'); } catch (e) { go('/followed-cams/'); return; }
     }
-    if (tab === 'dms' || tab === 'following') { settings.homeTab = tab; store.set('settings', settings); }
+    if (tab === 'dms' || tab === 'following') patchSettings({ homeTab: tab });
     checkUrl();
     applyMode();
     if (tab && homeEl) setTab(tab);
@@ -3923,7 +3996,8 @@
       screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, keyboard: getComputedStyle(root).getPropertyValue('--cbc-kb').trim() },
       page: { path: scrub(location.pathname), params: [...new URLSearchParams(location.search).keys()], phoneSite: isPhoneSite(), title: document.title === 'Chat' || /^Chat · /.test(document.title) ? 'ours' : 'site' },
       app: { classes: [...root.classList].filter((c) => c.startsWith('cbc-')), loggedIn: account.auth, loginLog: (() => { try { return JSON.parse(localStorage.getItem('cbc:loginLog') || '[]'); } catch (e) { return []; } })(), dm: { open: !!dm.user, loaded: dm.loaded, failed: dm.failed, count: dm.messages.size },
-        lists: { following: following.online.length + '/' + following.offline.length, dms: dms.threads.length }, settings: Object.fromEntries(Object.entries(settings).filter(([k]) => k !== 'nicknames')) },
+        lists: { following: following.online.length + '/' + following.offline.length, dms: dms.threads.length }, // Nothing you wrote and nothing that could give away your PIN: those are only counted or marked as set.
+        settings: { ...settings, pinHash: settings.pinHash ? 'set' : '', quickReplies: (settings.quickReplies || []).length, recentEmoji: (settings.recentEmoji || []).length } },
       timing: { scriptStartMs: timing.start, ourViewMs: timing.view || null, firstPaintMs: fcp ? Math.round(fcp.startTime) : null,
         startedLate: fcp ? timing.start > fcp.startTime : null },
       video: { watching: !!watching, listening: !!listening, triedReload: !!triedReload, helper: root.hasAttribute('data-cbc-helper'),
@@ -4467,7 +4541,38 @@
     if (pending.size && !scheduled) { scheduled = true; requestAnimationFrame(flush); }
   });
 
+  // Several tabs: when another tab saves something, this tab picks it up straight away, so it
+  // never works from (or saves back) an old copy of your settings, nicknames, favourites…
+  let started = false;
+  function setupTabSync() {
+    window.addEventListener('storage', (e) => {
+      if (!started || !e.key || e.key.indexOf('cbc:') !== 0 || e.newValue == null) return;
+      let v;
+      try { v = JSON.parse(e.newValue); } catch (err) { return; }
+      if (!v || typeof v !== 'object') return;
+      const obj = !Array.isArray(v);
+      switch (e.key.slice(4)) {
+        case 'settings':
+          if (!obj) return;
+          settings = { ...DEFAULTS, ...v, ...settingsPatch };
+          if (!settings.pinHash) root.classList.remove('cbc-locked');
+          applyMode(); renderHome();
+          break;
+        case 'nicknames': if (obj) { nicks = v; buildNickRe(); scanNicks(document.body); refreshBar(); applyTitle(); renderHome(); } break;
+        case 'favs': if (obj) { favs = v; renderHome(); } break;
+        case 'groups': if (obj) { groups = v; renderHome(); } break;
+        case 'dmPrefs': if (obj) { dmPrefs = v; renderHome(); } break;
+        case 'alertList': if (obj) alertList = v; break;
+        case 'notes': if (obj) localNotes = v; break;
+        case 'accounts': if (!obj) accounts = v; break;
+        case 'drafts': if (obj) { const k = (dm.user || '').toLowerCase(); const mine = k && dm.drafts[k]; dm.drafts = v; if (mine && root.classList.contains('cbc-customdm')) dm.drafts[k] = mine; renderHome(); } break;
+        default:
+      }
+    });
+  }
+
   async function start() {
+    setupTabSync();
     settings = { ...DEFAULTS, ...(await store.get('settings', {})) };
     if (watching && watching.toLowerCase() !== roomName().toLowerCase()) setWatching('');
     if (listening && listening.toLowerCase() !== roomName().toLowerCase()) setListening('');
@@ -4489,6 +4594,7 @@
     if (following.loaded) following.debug = { source: 'saved copy', savedAt: new Date(following.at).toLocaleString(), online: following.online.length, offline: following.offline.length };
     if (mine(cd) && Array.isArray(cd.threads)) Object.assign(dms, { threads: cd.threads, at: cd.at || 0, loaded: true });
     buildNickRe();
+    started = true;
     const ready = () => {
       if (!document.getElementById('cbc-style')) injectStyle();
       readAccountFromPage();
@@ -4518,6 +4624,14 @@
       // If our view hasn't taken over a few seconds after the page is ready, show the page normally.
       // DM pages can take a while to appear on phones, so they get longer.
       setTimeout(() => { if (!['cbc-home', 'cbc-app', 'cbc-msgs'].some((c) => root.classList.contains(c))) uncloak(); }, isMessagesPath() ? 8000 : 3500);
+      // App lock: decided from the saved settings, not only from the quick copy read at the very start
+      // (that copy is gone when the browser clears site data, and the app would open without the PIN).
+      if (settings.pinHash && !root.classList.contains('cbc-locked')) {
+        let last = 0;
+        try { last = Number(localStorage.getItem('cbc:lastActive')) || 0; } catch (e) { /* ignore */ }
+        const after = Number(settings.lockAfter ?? 5);
+        if (after === 0 || Date.now() - last > after * 60000) root.classList.add('cbc-locked');
+      }
       if (root.classList.contains('cbc-locked')) lockNow();
       if (/^\/auth\/login/.test(location.pathname)) continueSwitch();
       if (account.name) rememberAccount(account.name);

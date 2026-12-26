@@ -2,6 +2,17 @@
 
 What changed in each version of CB Chat Only. The newest version is first.
 
+## 1.26
+- **Sent messages no longer come back as drafts.** After sending, the message could reappear in the box the next time you opened the chat, and get sent twice. The draft is now cleared the moment you send, a draft that is word for word your latest message is dropped, and unsent text is saved when you leave the tab or close the browser. On phones, the keyboard can no longer put its last word back in the box after Send.
+- **Double tap on Send sends once.** The same text to the same person twice within 3 seconds counts as one message.
+- **Several tabs no longer undo each other's settings.** An older tab used to save its own old copy over changes made in another tab (video setting, PIN, nicknames, favourites). Tabs now pick up each other's changes straight away.
+- **Troubleshooting snapshot shares less.** It no longer contains your quick replies or anything your PIN could be worked out from.
+- **GIFs only show in place from Giphy and Tenor.** A ".gif" link to any other server now says **GIF link · tap to open** and asks before opening it in a new tab, because loading it would show that server your IP address.
+- **App lock always asks at start** when a PIN is set, also when the browser has cleared its site data.
+- **Lighter on battery and data:** the offline part of Following refreshes every 10 minutes instead of every minute (⟳ still refreshes everything).
+- **Word masking leaves ordinary words alone:** cocktail, lush, Dickens, and names like document_guy, essex_lad or peacock22 are no longer starred.
+- Searching a translated chat no longer scrambles a message when the match is only in the translation.
+
 ## 1.25
 - **Privacy blur** (off by default; Settings → Privacy, or ☰ in a room). When you haven't touched the screen for a few seconds, it blurs, so someone glancing over your shoulder can't read it. One tap clears it, and that tap doesn't press anything underneath. Choose 5 s, 10 s, 30 s or 1 min.
 - **Swipe to reply** in rooms: swipe a message to the right and your reply starts with @their name, with the keyboard open. On a computer, hover a message and press **↩**. Settings → App → *Swipe to reply*.
