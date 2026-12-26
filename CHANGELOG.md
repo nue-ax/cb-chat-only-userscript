@@ -2,6 +2,9 @@
 
 What changed in each version of CB Chat Only. The newest version is first.
 
+## 1.27
+- **Password rooms get the plain card.** A room that asks for a password (the site's "roomlogin" page) no longer shows the site's page: you get the app's plain "Room password" card with just the password box. If the card can't be built, the site's page shows as before so you can still get in.
+
 ## 1.26
 - **The site's "For You" page opens the app.** The site now sends you to a For You page first; the app treats it as home and shows your Following list instead of the site.
 - **Sent messages no longer come back as drafts.** After sending, the message could reappear in the box the next time you opened the chat, and get sent twice. The draft is now cleared the moment you send, a draft that is word for word your latest message is dropped, and unsent text is saved when you leave the tab or close the browser. On phones, the keyboard can no longer put its last word back in the box after Send.

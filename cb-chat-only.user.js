@@ -6,7 +6,7 @@
 // @updateURL    https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
 // @downloadURL  https://raw.githubusercontent.com/nue-ax/cb-chat-only-userscript/main/cb-chat-only.user.js
 // @license      MIT
-// @version      1.26
+// @version      1.27
 // @description  Chat-only app for Chaturbate: a Following list, full-screen chat, no video or pictures, nicknames, profile editing and a settings page.
 // @match        https://chaturbate.com/*
 // @match        https://*.chaturbate.com/*
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.26';
+  const VERSION = '1.27';
 
   // ---------- storage (works in Violentmonkey, Tampermonkey and the iOS "Userscripts" app) ----------
   const store = {
@@ -156,7 +156,7 @@
   // Hide video/pictures immediately, before settings load, so nothing flashes on screen.
   root.classList.add('cbc-privacy');
   // Payment, account and login pages may use embedded frames for their forms; never hide those.
-  if (/^\/(tipping|accounts|auth|supporter|billing|security)\//.test(location.pathname)) root.classList.add('cbc-forms');
+  if (/^\/(tipping|accounts|auth|roomlogin|supporter|billing|security)\//.test(location.pathname)) root.classList.add('cbc-forms');
   // On pages we take over (home, rooms, messages), hide the whole site — including its grey
   // loading skeleton — from the very first moment, and show our own skeleton until we're ready.
   (function cloakEarly() {
@@ -187,7 +187,7 @@
     }
     // The login page: our own plain sign-in card instead of the site's page (see setupLogin).
     // Password reset, signed-out and other /auth/ pages get the same plain card.
-    const loginPage = quick.discreetLogin !== false && /^\/auth\//.test(p);
+    const loginPage = quick.discreetLogin !== false && /^\/(auth|roomlogin)\//.test(p); // roomlogin: a room that asks for a password
     if (loginPage) {
       root.classList.add('cbc-login');
       // If the card can't be built (the site changed), show the site's page rather than nothing.
@@ -1579,7 +1579,7 @@
     if (wasApp !== isApp || wasMsgs !== isMsgs) setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
     if ((isApp && !wasApp) || (isMsgs && !wasMsgs)) setTimeout(checkNotBlank, 2500);
     const home = !!(settings.followingHome && isHomePath());
-    root.classList.toggle('cbc-forms', /^\/(tipping|accounts|auth|supporter|billing|security)\//.test(location.pathname));
+    root.classList.toggle('cbc-forms', /^\/(tipping|accounts|auth|roomlogin|supporter|billing|security)\//.test(location.pathname));
     if (isCollectionPath()) setupCollection();
     else if (root.classList.contains('cbc-coll')) { root.classList.remove('cbc-coll'); const c = document.getElementById('cbc-coll'); if (c) c.remove(); }
     if (isLoginPath()) setupLogin();
@@ -2052,7 +2052,10 @@
   }
 
   // ---------- plain pages: password reset, signed out, page not found ----------
-  const isPlainPath = () => settings.discreetLogin !== false && /^\/auth\/(?!login)/.test(location.pathname);
+  const isPlainPath = () => settings.discreetLogin !== false && /^\/(auth\/(?!login)|roomlogin\/)/.test(location.pathname);
+  // A room that asks for a password: /roomlogin/<name>/. Its password form goes into the same plain card.
+  const roomLoginName = () => { const m = /^\/roomlogin\/([a-z0-9_]+)\/?$/i.exec(location.pathname); return m ? m[1] : ''; };
+  let roomLoginTries = 0;
   let siteTitle = '';
   function isErrorPage() {
     if (!/^(\(\d+\) )?(Chat|Messages)( · .*)?$/.test(document.title)) siteTitle = document.title;
@@ -2066,16 +2069,24 @@
     if (document.getElementById('cbc-login') || !document.body) return;
     const p = location.pathname;
     const error = !isPlainPath();
+    const roomPw = error ? '' : roomLoginName();
     const clean = (t) => String(t || '').replace(/chaturbate(\.com)?/gi, 'the site').replace(/\s+/g, ' ').trim();
     const form = error ? null : [...document.querySelectorAll('form')].find((f) => !/set_language|search/.test(f.getAttribute('action') || '')
       && !f.closest('header, #header, [id*="header" i], [class*="Header"]') && f.querySelector('input:not([type="hidden"]), button, [type="submit"]'));
+    if (roomPw && !(form && form.querySelector('input[type="password"], input[name="password"]'))) {
+      // The password form can appear a little after the page; give up after ~8s and show the site's page rather than a card you can't use.
+      if (++roomLoginTries < 32) setTimeout(() => { if (roomLoginName()) setupPlainPage(); }, 250);
+      else { root.classList.remove('cbc-login'); uncloak(); }
+      return;
+    }
     const scope = (form && form.closest('.content_body, .content, main, #main')) || document.querySelector('.content_body, main, #main, .content');
     const heading = scope && scope.querySelector('h1, h2');
     const fallback = error ? (/500|server error/i.test(siteTitle) ? 'Something went wrong' : 'Page not found')
       : /logout/.test(p) ? 'Signed out' : /done|complete/.test(p) ? 'Check your email' : /password_change/.test(p) ? 'Change password' : /reset/.test(p) ? 'Reset password' : 'Chat';
     let title = clean(heading && heading.textContent);
     if (error || !title || /the site/i.test(title) || title.length > 60) title = fallback;
-    const paras = error ? ["This page isn't available. The link may be wrong, or the room no longer exists."]
+    if (roomPw) title = 'Room password';
+    const paras = roomPw ? [`${showName(roomPw)}’s room needs a password.`] : error ? ["This page isn't available. The link may be wrong, or the room no longer exists."]
       : scope ? [...scope.querySelectorAll('p')].filter((x) => !(form && form.contains(x)) && !x.closest('header, footer, nav'))
         .map((x) => clean(x.textContent)).filter((t) => t && t.length < 300).slice(0, 3) : [];
     if (form) {
@@ -2083,11 +2094,23 @@
       form.querySelectorAll('[type="submit"], button').forEach((b) => { if (b.tagName === 'INPUT') b.value = clean(b.value); else if (!b.children.length) b.textContent = clean(b.textContent); });
     }
     const signedOut = /logout/.test(p) && !form;
+    let roomErrors = [];
+    if (roomPw) {
+      const pw = form.querySelector('input[type="password"], input[name="password"]');
+      pw.setAttribute('autocomplete', 'off'); // a room's password, not your account's: nothing to save
+      form.querySelectorAll('label').forEach((l) => { if (!l.querySelector('input, select, textarea')) l.textContent = 'Password'; });
+      const go2 = form.querySelector('[type="submit"], button');
+      if (go2) { if (go2.tagName === 'INPUT') go2.value = 'Enter room'; else go2.textContent = 'Enter room'; }
+      // A "wrong password" message the page shows outside the form is copied into the card.
+      roomErrors = [...new Set([...document.querySelectorAll('.errorlist li, .error_msg, .errornote')].filter((e) => !form.contains(e)).map((e) => clean(e.textContent)).filter(Boolean))].slice(0, 3);
+      setTimeout(() => { try { pw.focus(); } catch (e) { /* ignore */ } }, 50);
+    }
     const card = el('div', { id: 'cbc-login' },
       el('div', { class: 'cbc-lcard' },
         el('div', { class: 'cbc-llogo', 'aria-hidden': 'true' }, error ? '🧭' : '💬'),
         el('h1', {}, title),
         paras.map((t) => el('p', { class: 'cbc-lsub' }, t)),
+        roomErrors.map((t) => el('div', { class: 'cbc-lerr' }, t)),
         form,
         signedOut ? el('a', { class: 'cbc-lbtn', href: '/auth/login/' }, 'Sign in') : null,
         el('div', { class: 'cbc-llinks' }, el('a', { href: '/followed-cams/' }, 'Back to Chat'))));
