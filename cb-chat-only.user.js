@@ -164,9 +164,9 @@
     try { quick = JSON.parse(localStorage.getItem('cbc:settings') || '{}') || {}; } catch (e) { /* first run */ }
     const p = location.pathname;
     const dm = /[?&]messaging(=|&|$)/.test(location.search); // phones open DMs as ?messaging= on any page
-    const home = quick.followingHome !== false && !dm && /^\/(followed-cams\/(offline\/)?)?$/.test(p);
+    const home = quick.followingHome !== false && !dm && /^\/(followed-cams\/(offline\/)?|for[-_]?you\/?)?$/i.test(p); // the site's "For You" start page counts as home too
     const msgs = quick.msgMode !== false && (dm || /^\/messages(\/[a-z0-9_]+)?\/?$/i.test(p));
-    const room = quick.appMode !== false && /^\/(b\/)?[a-z0-9_]+\/?$/i.test(p) && !/^\/(tags|discover|merch|supporter|affiliates|contest|jobs|security|terms|privacy|billing|accounts|auth|p|apps|v2apps|emoticons|support|feedback|sitemap|tipping|photo_videos|my_collection|statsapi|settings|messages)\/?$/i.test(p);
+    const room = quick.appMode !== false && /^\/(b\/)?[a-z0-9_]+\/?$/i.test(p) && !/^\/(tags|discover|merch|supporter|affiliates|contest|jobs|security|terms|privacy|billing|accounts|auth|p|apps|v2apps|emoticons|support|feedback|sitemap|tipping|photo_videos|my_collection|statsapi|settings|messages|foryou|for_you)\/?$/i.test(p);
     const prefersLight = window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches;
     const earlyTheme = quick.theme === 'auto' ? (prefersLight ? 'light' : 'midnight') : quick.theme;
     root.classList.add('cbc-theme-' + (/^(midnight|ocean|graphite|light)$/.test(earlyTheme) ? earlyTheme : 'midnight'));
@@ -1126,7 +1126,7 @@
   // Usernames are letters, digits and underscores only, so paths like /followed-cams/ never count as rooms.
   const NOT_ROOMS = new Set(['tags', 'discover', 'merch', 'supporter', 'affiliates', 'contest', 'jobs', 'security', 'terms', 'privacy', 'billing',
     'accounts', 'auth', 'p', 'apps', 'v2apps', 'emoticons', 'support', 'feedback', 'sitemap', 'tipping', 'photo_videos', 'my_collection', 'statsapi',
-    'settings', 'messages']);
+    'settings', 'messages', 'foryou', 'for_you']);
   const roomName = () => {
     const parts = location.pathname.split('/').filter(Boolean);
     if (parts[0] === 'b' && parts[1]) return parts[1];
@@ -1134,7 +1134,8 @@
   };
   // Phones open DMs as ?messaging= (or ?messaging=name) on any page, e.g. chaturbate.com/?messaging=
   const hasDmParam = () => new URLSearchParams(location.search).has('messaging');
-  const isHomePath = () => !hasDmParam() && /^\/(followed-cams\/(offline\/)?)?$/.test(location.pathname);
+  // Home: the site's start page, its Following pages, and its "For You" page (where it now sends you first).
+  const isHomePath = () => !hasDmParam() && /^\/(followed-cams\/(offline\/)?|for[-_]?you\/?)?$/i.test(location.pathname);
   const isMessagesPath = () => hasDmParam() || /^\/messages(\/[a-z0-9_]+)?\/?$/i.test(location.pathname);
   // Who you're messaging: /messages/name, or the mobile form ?messaging=name.
   const msgUser = () => (location.pathname.match(/^\/messages\/([a-z0-9_]+)/i) || [])[1]

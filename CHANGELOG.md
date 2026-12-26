@@ -3,6 +3,7 @@
 What changed in each version of CB Chat Only. The newest version is first.
 
 ## 1.26
+- **The site's "For You" page opens the app.** The site now sends you to a For You page first; the app treats it as home and shows your Following list instead of the site.
 - **Sent messages no longer come back as drafts.** After sending, the message could reappear in the box the next time you opened the chat, and get sent twice. The draft is now cleared the moment you send, a draft that is word for word your latest message is dropped, and unsent text is saved when you leave the tab or close the browser. On phones, the keyboard can no longer put its last word back in the box after Send.
 - **Double tap on Send sends once.** The same text to the same person twice within 3 seconds counts as one message.
 - **Several tabs no longer undo each other's settings.** An older tab used to save its own old copy over changes made in another tab (video setting, PIN, nicknames, favourites). Tabs now pick up each other's changes straight away.
